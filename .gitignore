@@ -1,0 +1,22 @@
+# Local AI assistant instructions, state, and conversation history
+.agents/
+.codex/
+.claude/
+.cursor/
+.cline/
+.roo/
+.aider*
+AGENTS.md
+AGENTS.override.md
+CLAUDE.md
+GEMINI.md
+.cursorrules
+.cursorignore
+.clinerules
+.roorules
+.github/copilot-instructions.md
+.github/instructions/
+
+# Generated .NET build output
+[Bb]in/
+[Oo]bj/
