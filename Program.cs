@@ -40,6 +40,8 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
     .AddDefaultTokenProviders();
 
 builder.Services.AddSingleton<IEmailSender<ApplicationUser>, MailpitEmailSender>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<ConfirmationSendCooldown>();
 
 var app = builder.Build();
 // Validate configuration before serving requests. Creating the data source opens no connections.

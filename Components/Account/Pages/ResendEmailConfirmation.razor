@@ -9,6 +9,7 @@
 
 @inject UserManager<ApplicationUser> UserManager
 @inject IEmailSender<ApplicationUser> EmailSender
+@inject ConfirmationSendCooldown ConfirmationCooldown
 @inject NavigationManager NavigationManager
 @inject IdentityRedirectManager RedirectManager
 
@@ -49,9 +50,9 @@
     private async Task OnValidSubmitAsync()
     {
         var user = await UserManager.FindByEmailAsync(Input.Email!);
-        if (user is null)
+        message = "If your account needs confirmation, check your email for a confirmation link.";
+        if (user is null || user.EmailConfirmed)
         {
-            message = "Verification email sent. Please check your email.";
             return;
         }
 
@@ -67,9 +68,10 @@
             throw new InvalidOperationException("Users must have an email.");
         }
 
-        await EmailSender.SendConfirmationLinkAsync(user, storedEmail, HtmlEncoder.Default.Encode(callbackUrl));
-
-        message = "Verification email sent. Please check your email.";
+        if (ConfirmationCooldown.TryBeginAttempt(user))
+        {
+            await EmailSender.SendConfirmationLinkAsync(user, storedEmail, HtmlEncoder.Default.Encode(callbackUrl));
+        }
     }
 
     private sealed class InputModel
