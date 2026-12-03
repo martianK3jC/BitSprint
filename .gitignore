@@ -20,3 +20,7 @@ GEMINI.md
 # Generated .NET build output
 [Bb]in/
 [Oo]bj/
+*.user
+*.suo
+[Pp]ackages/
+.env*
