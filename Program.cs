@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using BitSprint.Components;
 using BitSprint.Components.Account;
 using BitSprint.Data;
+using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -22,32 +23,32 @@ builder.Services.AddAuthentication(options =>
     })
     .AddIdentityCookies();
 
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection") ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseSqlite(connectionString));
-builder.Services.AddDatabaseDeveloperPageExceptionFilter();
+builder.Services.AddSingleton(services =>
+    PostgresConnection.CreateDataSource(services.GetRequiredService<IConfiguration>()));
+builder.Services.AddDbContext<PostgresIdentityDbContext>((services, options) => options
+    .UseNpgsql(services.GetRequiredService<NpgsqlDataSource>(), postgres =>
+        postgres.MigrationsHistoryTable("__EFMigrationsHistory", PostgresIdentityDbContext.Schema))
+    .EnableSensitiveDataLogging(false));
 
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
     {
         options.SignIn.RequireConfirmedAccount = true;
         options.Stores.SchemaVersion = IdentitySchemaVersions.Version3;
     })
-    .AddEntityFrameworkStores<ApplicationDbContext>()
+    .AddEntityFrameworkStores<PostgresIdentityDbContext>()
     .AddSignInManager()
     .AddDefaultTokenProviders();
 
 builder.Services.AddSingleton<IEmailSender<ApplicationUser>, IdentityNoOpEmailSender>();
 
 var app = builder.Build();
+// Validate configuration before serving requests. Creating the data source opens no connections.
+_ = app.Services.GetRequiredService<NpgsqlDataSource>();
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+app.UseExceptionHandler("/Error", createScopeForErrors: true);
+if (!app.Environment.IsDevelopment())
 {
-    app.UseMigrationsEndPoint();
-}
-else
-{
-    app.UseExceptionHandler("/Error", createScopeForErrors: true);
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
 }
@@ -62,3 +63,5 @@ app.MapRazorComponents<App>()
 app.MapAdditionalIdentityEndpoints();
 
 app.Run();
+
+public partial class Program { }
