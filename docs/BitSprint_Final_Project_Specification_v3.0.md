@@ -1,7 +1,7 @@
 # BitSprint — Final Project Specification (v3.0)
 
 **Status:** Finalized implementation baseline (subject to any later professor rubric)\
-**Updated:** November 28, 2026\
+**Updated:** December 3, 2026\
 **Course:** CSIT321 — Application Development
 **Specification owner:** Solo student developer (client consultation optional per classroom guidance)\
 **Developer:** Solo\
@@ -118,8 +118,8 @@ Additional post-MVP ideas: task search, saved filters, profile/timezone preferen
 
 | ID | Required behavior | Acceptance intent |
 |---|---|---|
-| AUTH-01 | Register an account via ASP.NET Core Identity | An account is created without storing plaintext credentials |
-| AUTH-02 | Login/logout and cookie-based authentication | Authenticated users reach `/app`; anonymous users cannot reach protected data |
+| AUTH-01 | Register through ASP.NET Core Identity with email, a permanent username, password, and password confirmation | The form warns before submission that the username is permanent. Email and username are independently unique with case-insensitive matching. Identity stores the password securely. |
+| AUTH-02 | Sign in with email and password or an existing passkey, and sign out through Identity cookies | Password sign-in accepts only email. Passkeys include discoverable credentials. Authenticated users reach `/app` and anonymous users are denied protected data. |
 | AUTH-03 | Ownership isolation | User A cannot view/modify User B's records via guessed IDs or altered links |
 | WORK-01 | CRUD WorkItem (Project or Assignment) | Valid forms, ownership, reliable database persistence |
 | TASK-01 | CRUD TaskItem within owned WorkItem | Input validation and parent-ownership validation |
@@ -156,6 +156,10 @@ Additional post-MVP ideas: task search, saved filters, profile/timezone preferen
 ### Identity
 
 Use ASP.NET Core Identity's stock account model and tables, adapting its EF Core provider to PostgreSQL. Consider an `ApplicationUser : IdentityUser` only if a custom field is actually needed.
+
+`UserName` stores the permanent display alias and `Email` supports password sign-in, verification, and recovery. A username has 3–24 ASCII characters, starts with a letter, and uses only letters, digits, or underscores. Preserve display casing and enforce independent uniqueness on Identity-normalized username and email. A verified email change preserves the username and permanent Identity ID. Resource ownership uses that ID. External authentication providers remain disabled for the MVP.
+
+In the single-instance MVP, account-confirmation sends share one server-side, in-memory 60-second window per normalized email. Failed delivery consumes an attempt. Public resend and recovery provide account-neutral feedback. The resend button shows a fixed browser countdown after a valid submission, while the server enforces the send limit. Confirmation links are delivered by email. Signup recovers a saved unconfirmed account after failed delivery and checks persisted state before retrying an uncertain save.
 
 ### WorkItem
 
@@ -310,8 +314,8 @@ These are **later-release requirements**. They must not block the mandatory MVP.
 
 ## 11. Acceptance tests (must be written down and exercised)
 
-- [ ] AUTH-01: New account registration works; proper password handling; no plaintext password is logged/stored.
-- [ ] AUTH-02: Sign in, sign out, and protected route behavior work.
+- [ ] AUTH-01: Register with all four fields and see the permanence warning before submitting. Invalid aliases and case-insensitive duplicates of either identifier create no extra account. Passwords stay out of logs and plaintext storage. Verify email-only confirmation, failed-delivery recovery, and the account-neutral resend countdown.
+- [ ] AUTH-02: Verify email-only password sign-in, passkeys including discoverable credentials, logout, and protected routes. After a verified email change, the new address supports sign-in and recovery and the username and Identity ID are preserved.
 - [ ] AUTH-03: Two accounts have independent dashboards and work-item lists.
 - [ ] AUTH-04: Account B cannot read, edit, or delete Account A's WorkItem via known/guessed ID.
 - [ ] AUTH-05: Account B cannot access Account A's TaskItem/Milestone through child-resource operations.
@@ -333,6 +337,8 @@ These are **later-release requirements**. They must not block the mandatory MVP.
 
 **Start point:** November 28, 2026. **Submission:** December 11, 2026 (13 calendar days later). The schedule is ambitious; protect the core workflows.
 
+December 8 is a no-class day and a development and finalization milestone. The replacement presentation date is pending. Dates use Asia/Manila.
+
 | Dates | Priority deliverables |
 |---|---|
 | **Nov 28–29** | Inspect existing repo; .NET 11 build; add MudBlazor; establish Identity + Supabase PostgreSQL with EF Core 11; secure configuration; first migration and test login |
@@ -340,7 +346,7 @@ These are **later-release requirements**. They must not block the mandatory MVP.
 | **Dec 3–4** | Kanban/status controls; priorities; urgency rules; filtering/sorting |
 | **Dec 5** | Milestone CRUD + task progress and milestone count |
 | **Dec 6** | Dashboard, empty/loading/error states, basic responsiveness |
-| **Dec 7–8** | Two-account isolation tests, all acceptance scenarios, layout/usability review; presentation-ready demo |
+| **Dec 7–8** | Rehearse the verified flow, complete available acceptance checks, and finalize the development candidate and evidence |
 | **Dec 9–10** | Fix critical defects; README, screenshots, architecture and demo notes; private deployment trial only if secure |
 | **Dec 11** | Course submission with verified core functionality |
 | **After Dec 11 if needed** | Email-delivery/recovery readiness, security hardening, public hosting, polished public portfolio launch |
@@ -467,6 +473,9 @@ BitSprint/
 | Are we required to consult the classmate who proposed BitSprint? | No; developer-led requirements, optional consultation |
 | Primary users | Students; flexible enough for individual personal projects |
 | Does the app have accounts? | **Yes — required**; credentials and individual ownership via ASP.NET Core Identity |
+| How do email and username work? | Approved December 3, 2026. Registration requires both and warns that the 3–24 character username is permanent. Password sign-in, verification, and recovery use email. Both identifiers are independently unique with case-insensitive matching. A verified email change preserves the alias and ID. Passkeys, including discoverable credentials, remain supported. External sign-in and collaboration stay outside the MVP. |
+| How are confirmation retries handled? | Approved December 3, 2026. Use the shared 60-second in-memory limit in the single-instance MVP, an account-neutral browser countdown, and email-only links. Preserve saved-account recovery after delivery failure and resolve uncertain saves before retrying. |
+| When is the course presentation? | December 8 is a no-class development and finalization milestone. The replacement presentation date is pending. December 11 remains the submission target. |
 | How is progress saved? | PostgreSQL records linked to owner ID, not temporary browser state |
 | Project/assignment design | One WorkItem model with a `Type` field |
 | Is drag-and-drop required for course MVP? | No; status-changing controls required, drag-and-drop stretch |
