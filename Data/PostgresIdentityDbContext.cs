@@ -12,5 +12,8 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
     {
         base.OnModelCreating(builder);
         builder.HasDefaultSchema(Schema);
+        builder.Entity<ApplicationUser>()
+            .HasIndex(user => user.NormalizedEmail)
+            .IsUnique();
     }
 }
