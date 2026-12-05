@@ -31,13 +31,31 @@
                 <label for="Input.Email" class="form-label">Email</label>
                 <ValidationMessage For="() => Input.Email" class="text-danger" />
             </div>
-            <button type="submit" class="w-100 btn btn-lg btn-primary">Resend</button>
+            <resend-cooldown data-duration-seconds="@ConfirmationSendCooldown.CooldownSeconds"
+                             data-start-cooldown="@(startCooldown ? "true" : null)">
+                <button type="submit"
+                        class="w-100 btn btn-lg btn-primary"
+                        data-cooldown-button
+                        aria-describedby="resend-cooldown-countdown">
+                    Resend
+                </button>
+                <p id="resend-cooldown-countdown"
+                   class="mt-2 mb-0 text-muted"
+                   data-cooldown-countdown
+                   hidden></p>
+                <p class="visually-hidden"
+                   role="status"
+                   aria-live="polite"
+                   aria-atomic="true"
+                   data-cooldown-announcement></p>
+            </resend-cooldown>
         </EditForm>
     </div>
 </div>
 
 @code {
     private string? message;
+    private bool startCooldown;
 
     [SupplyParameterFromForm]
     private InputModel Input { get; set; } = default!;
@@ -50,6 +68,7 @@
     private async Task OnValidSubmitAsync()
     {
         message = "If your account needs confirmation, check your email for a confirmation link.";
+        startCooldown = true;
         try
         {
             var user = await UserManager.FindByEmailAsync(Input.Email);
@@ -80,6 +99,7 @@
         }
         catch (NpgsqlException)
         {
+            startCooldown = false;
             message = "Error: Could not request a confirmation link right now. Please try again later.";
         }
     }

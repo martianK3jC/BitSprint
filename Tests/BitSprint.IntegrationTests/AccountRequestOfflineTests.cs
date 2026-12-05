@@ -368,6 +368,158 @@ public sealed class AccountRequestOfflineTests
         Assert.Equal(1, sender.DeliveredConfirmations);
     }
 
+    [Fact]
+    public async Task ResendRendersEquivalentFixedCountdownForAllValidSubmissions()
+    {
+        var scenarios = new (string Name, string Email, bool Confirmed, bool DeliverySucceeds, bool PreReserve, int ExpectedAttempts)[]
+        {
+            ("unknown", "missing@example.invalid", false, true, false, 0),
+            ("confirmed", "student@example.invalid", true, true, false, 0),
+            ("eligible-sent", "STUDENT@EXAMPLE.INVALID", false, true, false, 1),
+            ("eligible-failed", "student@example.invalid", false, false, false, 1),
+            ("in-cooldown", "student@example.invalid", false, true, true, 0),
+        };
+
+        string? baselineControlMarkup = null;
+
+        foreach (var scenario in scenarios)
+        {
+            var fixture = new AccountFixture();
+            fixture.User.EmailConfirmed = scenario.Confirmed;
+            var sender = new OfflineEmailSender(scenario.DeliverySucceeds);
+            var clock = new TestClock();
+            await using var app = new OfflineApp(sender, fixture, clock);
+            using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+            if (scenario.PreReserve)
+            {
+                var cooldown = app.Services.GetRequiredService<ConfirmationSendCooldown>();
+                Assert.True(cooldown.TryBeginAttempt(fixture.User));
+                clock.Advance(TimeSpan.FromSeconds(17));
+            }
+
+            if (baselineControlMarkup is null)
+            {
+                var loginPage = await client.GetStringAsync("/Account/Login");
+                var loginScriptPath = ExtractResendScriptSrc(loginPage);
+                Assert.EndsWith(".razor.js", loginScriptPath, StringComparison.Ordinal);
+            }
+
+            var initialPage = await client.GetStringAsync("/Account/ResendEmailConfirmation");
+            var scriptPath = ExtractResendScriptSrc(initialPage);
+            Assert.EndsWith(".razor.js", scriptPath, StringComparison.Ordinal);
+            Assert.Equal(
+                initialPage.IndexOf("src=\"Components/Account/Pages/ResendEmailConfirmation.", StringComparison.Ordinal),
+                initialPage.LastIndexOf("src=\"Components/Account/Pages/ResendEmailConfirmation.", StringComparison.Ordinal));
+
+            var initialControl = ExtractResendCooldownElement(initialPage);
+            Assert.Contains("data-duration-seconds=\"60\"", initialControl);
+            Assert.DoesNotContain("data-start-cooldown", initialControl);
+            Assert.Contains("data-cooldown-button", initialControl);
+            Assert.Contains("aria-describedby=\"resend-cooldown-countdown\"", initialControl);
+            Assert.Contains("id=\"resend-cooldown-countdown\"", initialControl);
+            Assert.Contains("role=\"status\"", initialControl);
+            Assert.Contains("aria-live=\"polite\"", initialControl);
+            Assert.DoesNotContain("disabled", initialControl);
+
+            using var response = await PostEmailAsync(client, "/Account/ResendEmailConfirmation",
+                "resend-email-confirmation", scenario.Email);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.Contains("If your account needs confirmation, check your email for a confirmation link.", body);
+            Assert.DoesNotContain("/Account/ConfirmEmail?", body);
+            Assert.Equal(scenario.ExpectedAttempts, sender.Attempts);
+
+            var postedControl = ExtractResendCooldownElement(body);
+            Assert.Contains("data-duration-seconds=\"60\"", postedControl);
+            Assert.Contains("data-start-cooldown=\"true\"", postedControl);
+            Assert.DoesNotContain("disabled", postedControl);
+            Assert.DoesNotContain("43", postedControl);
+
+            baselineControlMarkup ??= postedControl;
+            Assert.Equal(baselineControlMarkup, postedControl);
+        }
+    }
+
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("not-an-email", false)]
+    [InlineData("student@example.invalid", true)]
+    [InlineData("missing@example.invalid", true)]
+    public async Task ResendDoesNotStartCountdownOnInvalidInputOrStorageOutage(string email, bool failLookup)
+    {
+        var fixture = new AccountFixture { FailLookup = failLookup };
+        var sender = new OfflineEmailSender(true);
+        await using var app = new OfflineApp(sender, fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+        using var response = await PostEmailAsync(client, "/Account/ResendEmailConfirmation",
+            "resend-email-confirmation", email);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        var control = ExtractResendCooldownElement(body);
+        Assert.Contains("data-duration-seconds=\"60\"", control);
+        Assert.DoesNotContain("data-start-cooldown", control);
+        Assert.DoesNotContain("If your account needs confirmation, check your email for a confirmation link.", body);
+        Assert.DoesNotContain(AccountFixture.LookupDiagnostic, body);
+        Assert.Equal(0, sender.Attempts);
+    }
+
+    [Fact]
+    public async Task ResendEnforcesServerCooldownWithoutJavaScript()
+    {
+        var fixture = new AccountFixture();
+        var sender = new OfflineEmailSender(true);
+        var clock = new TestClock();
+        await using var app = new OfflineApp(sender, fixture, clock);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+        using var first = await PostEmailAsync(client, "/Account/ResendEmailConfirmation",
+            "resend-email-confirmation", "student@example.invalid");
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Contains("data-start-cooldown=\"true\"", ExtractResendCooldownElement(await first.Content.ReadAsStringAsync()));
+        Assert.Equal(1, sender.Attempts);
+
+        clock.Advance(TimeSpan.FromSeconds(60) - TimeSpan.FromTicks(1));
+        using var immediateRepeat = await PostEmailAsync(client, "/Account/ResendEmailConfirmation",
+            "resend-email-confirmation", "STUDENT@EXAMPLE.INVALID");
+        Assert.Equal(HttpStatusCode.OK, immediateRepeat.StatusCode);
+        Assert.Contains("data-start-cooldown=\"true\"", ExtractResendCooldownElement(await immediateRepeat.Content.ReadAsStringAsync()));
+        Assert.Equal(1, sender.Attempts);
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        using var atBoundary = await PostEmailAsync(client, "/Account/ResendEmailConfirmation",
+            "resend-email-confirmation", "student@example.invalid");
+        Assert.Equal(HttpStatusCode.OK, atBoundary.StatusCode);
+        Assert.Contains("data-start-cooldown=\"true\"", ExtractResendCooldownElement(await atBoundary.Content.ReadAsStringAsync()));
+        Assert.Equal(2, sender.Attempts);
+        Assert.Equal(2, sender.DeliveredConfirmations);
+    }
+
+    private static string ExtractResendScriptSrc(string html)
+    {
+        const string prefix = "src=\"Components/Account/Pages/ResendEmailConfirmation.";
+        var start = html.IndexOf(prefix, StringComparison.Ordinal);
+        Assert.True(start >= 0, "Expected ResendEmailConfirmation.razor.js script src attribute in the resend page.");
+        start += "src=\"".Length;
+        var end = html.IndexOf('"', start);
+        Assert.True(end > start, "Expected closing quote on resend countdown script src.");
+        var path = html[start..end];
+        return path.StartsWith('/') ? path : "/" + path;
+    }
+
+    private static string ExtractResendCooldownElement(string html)
+    {
+        const string startTag = "<resend-cooldown";
+        const string endTag = "</resend-cooldown>";
+        var start = html.IndexOf(startTag, StringComparison.Ordinal);
+        Assert.True(start >= 0, "Expected a <resend-cooldown> element in the resend page.");
+        var end = html.IndexOf(endTag, start, StringComparison.Ordinal);
+        Assert.True(end >= 0, "Expected a closing </resend-cooldown> tag in the resend page.");
+        return html[start..(end + endTag.Length)];
+    }
+
     [Theory]
     [InlineData("confirmed")]
     [InlineData("missing-email")]

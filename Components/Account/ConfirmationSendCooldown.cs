@@ -4,7 +4,8 @@ namespace BitSprint.Components.Account;
 
 public sealed class ConfirmationSendCooldown(TimeProvider clock)
 {
-    private static readonly TimeSpan Cooldown = TimeSpan.FromSeconds(60);
+    public const int CooldownSeconds = 60;
+    private static readonly TimeSpan Cooldown = TimeSpan.FromSeconds(CooldownSeconds);
     private readonly Lock attemptLock = new();
     private readonly HashSet<string> reservedEmails = new(StringComparer.Ordinal);
     private readonly Queue<(string Email, long Timestamp)> attempts = new();
