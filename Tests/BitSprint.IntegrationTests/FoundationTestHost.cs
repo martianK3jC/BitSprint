@@ -10,11 +10,16 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
+using Xunit;
 
 namespace BitSprint.IntegrationTests;
 
+[CollectionDefinition(FoundationTestHost.LivePostgresCollection)]
+public sealed class LivePostgresCollectionDefinition { }
+
 internal sealed class FoundationTestHost : IAsyncDisposable
 {
+    public const string LivePostgresCollection = "BitSprintLivePostgres";
     private static readonly SemaphoreSlim OutageLock = new(1);
     private readonly AppFactory factory;
     private readonly SignupWrites signupWrites;
@@ -113,7 +118,9 @@ internal sealed class FoundationTestHost : IAsyncDisposable
     public IReadOnlyCollection<string> SignupRaceConflicts => signupWrites.Race!.Conflicts.ToArray();
 
     public async Task WithStorageUnavailableAsync(
-        Func<HttpClient, Task> exercise, CancellationToken cancellationToken = default)
+        Func<HttpClient, IServiceProvider, Task> exercise,
+        CancellationToken cancellationToken = default,
+        Action<IServiceCollection>? configureTestServices = null)
     {
         await OutageLock.WaitAsync(cancellationToken);
         try
@@ -121,9 +128,10 @@ internal sealed class FoundationTestHost : IAsyncDisposable
             // A separate test application keeps the normal runtime data source and connection pool intact.
             await using var outageFactory = new AppFactory(
                 "Host=storage-unavailable.invalid;Database=offline;Username=offline;Password=offline;" +
-                "SSL Mode=VerifyFull;Timeout=1;Command Timeout=1;Maximum Pool Size=1");
+                "SSL Mode=VerifyFull;Timeout=1;Command Timeout=1;Maximum Pool Size=1",
+                configureTestServices);
             using var client = CreateClient(outageFactory);
-            await exercise(client);
+            await exercise(client, outageFactory.Services);
         }
         finally
         {

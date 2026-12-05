@@ -136,7 +136,7 @@
         }
         catch (Exception exception) when (exception is NpgsqlException or DbUpdateException)
         {
-            errorMessage = "Could not sign in right now. Please try again later.";
+            errorMessage = "Error: Could not sign in right now. Please try again later.";
             return;
         }
 

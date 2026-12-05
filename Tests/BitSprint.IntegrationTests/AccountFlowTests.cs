@@ -16,6 +16,7 @@ using Xunit;
 
 namespace BitSprint.IntegrationTests;
 
+[Collection(FoundationTestHost.LivePostgresCollection)]
 public sealed class AccountFlowTests : IAsyncLifetime
 {
     private const string RegisterPath = "/Account/Register";

@@ -4,6 +4,8 @@
 @using System.Text
 @using Microsoft.AspNetCore.Identity
 @using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.EntityFrameworkCore
+@using Npgsql
 @using BitSprint.Data
 
 @inject UserManager<ApplicationUser> UserManager
@@ -18,11 +20,12 @@
 else
 {
     <h1>Email confirmation</h1>
-    <StatusMessage Message="Error confirming your email. Return to BitSprint to request a new confirmation link." />
+    <StatusMessage Message="@errorMessage" />
 }
 
 @code {
     private string? successHeading;
+    private string errorMessage = "Error confirming your email. Return to BitSprint to request a new confirmation link.";
 
     [SupplyParameterFromQuery]
     private string? UserId { get; set; }
@@ -47,23 +50,31 @@ else
             return;
         }
 
-        var user = await UserManager.FindByIdAsync(UserId);
-        if (user is null)
+        try
         {
-            return;
-        }
+            var user = await UserManager.FindByIdAsync(UserId);
+            if (user is null)
+            {
+                return;
+            }
 
-        if (await UserManager.IsEmailConfirmedAsync(user))
+            if (await UserManager.IsEmailConfirmedAsync(user))
+            {
+                var tokenIsValid = await UserManager.VerifyUserTokenAsync(user,
+                    UserManager.Options.Tokens.EmailConfirmationTokenProvider,
+                    UserManager<ApplicationUser>.ConfirmEmailTokenPurpose, code);
+
+                successHeading = tokenIsValid ? "Email already confirmed" : null;
+                return;
+            }
+
+            var result = await UserManager.ConfirmEmailAsync(user, code);
+            successHeading = result.Succeeded ? "Account confirmed" : null;
+        }
+        catch (Exception exception) when (exception is NpgsqlException or DbUpdateException)
         {
-            var tokenIsValid = await UserManager.VerifyUserTokenAsync(user,
-                UserManager.Options.Tokens.EmailConfirmationTokenProvider,
-                UserManager<ApplicationUser>.ConfirmEmailTokenPurpose, code);
-
-            successHeading = tokenIsValid ? "Email already confirmed" : null;
-            return;
+            successHeading = null;
+            errorMessage = "Error: Could not confirm your email right now. Please try again later.";
         }
-
-        var result = await UserManager.ConfirmEmailAsync(user, code);
-        successHeading = result.Succeeded ? "Account confirmed" : null;
     }
 }

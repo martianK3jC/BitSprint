@@ -166,6 +166,97 @@ public sealed class AccountRequestOfflineTests
     }
 
     [Theory]
+    [InlineData("lookup-failed")]
+    [InlineData("save-failed")]
+    [InlineData("db-update-failed")]
+    public async Task ConfirmEmailReturnsSafeRetryDuringStorageFailure(string failure)
+    {
+        var fixture = new AccountFixture
+        {
+            UpdateFailure = failure switch
+            {
+                "save-failed" => UpdateFailure.StorageUnavailable,
+                "db-update-failed" => UpdateFailure.DatabaseUpdate,
+                _ => UpdateFailure.None,
+            },
+        };
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        using var scope = app.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var token = await users.GenerateEmailConfirmationTokenAsync(fixture.User);
+        var link = QueryHelpers.AddQueryString("/Account/ConfirmEmail", new Dictionary<string, string?>
+        {
+            ["userId"] = fixture.User.Id,
+            ["code"] = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(token)),
+        });
+
+        if (failure == "lookup-failed")
+        {
+            fixture.FailIdLookup = true;
+        }
+
+        using var response = await client.GetAsync(link);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains("Could not confirm your email right now. Please try again later.", body);
+        Assert.Contains("class=\"alert alert-danger\" role=\"alert\"", body);
+        Assert.DoesNotContain("Account confirmed", body);
+        Assert.DoesNotContain("close this tab", body);
+        Assert.DoesNotContain(AccountFixture.LookupDiagnostic, body);
+        Assert.DoesNotContain("Simulated password write failure.", body);
+        Assert.DoesNotContain("Simulated EF write failure.", body);
+        Assert.DoesNotContain("<nav", body);
+        Assert.False(fixture.User.EmailConfirmed);
+        Assert.Equal(0, fixture.Updates);
+    }
+
+    [Fact]
+    public void StorageInventoryCheckCountsKnownAndUnexpectedRecords()
+    {
+        var clean = AccountPersistenceTests.EvaluateStorageInventory(
+            persistedUserIds: ["run-1", "run-2", "known-1"],
+            persistedPasskeyUserIds: ["run-1"],
+            runFixtureIds: ["run-1", "run-2"],
+            knownTargetFixtureIds: ["known-1"]);
+        Assert.Equal(new(3, 1, 0, 0, 0), clean);
+
+        var mismatched = AccountPersistenceTests.EvaluateStorageInventory(
+            persistedUserIds: ["run-1", "unexpected-user"],
+            persistedPasskeyUserIds: ["unexpected-user"],
+            runFixtureIds: ["run-1", "run-2"],
+            knownTargetFixtureIds: []);
+        Assert.Equal(new(2, 1, 1, 1, 1), mismatched);
+    }
+
+    [Fact]
+    public async Task RegisterReturnsSafeRetryDuringStorageOutage()
+    {
+        var fixture = new AccountFixture { FailLookup = true, FailIdLookup = true };
+        var sender = new OfflineEmailSender(true);
+        await using var app = new OfflineApp(sender, fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        using var response = await PostAsync(client, "/Account/Register", new()
+        {
+            ["_handler"] = "register",
+            ["Input.Email"] = "outage-student@example.invalid",
+            ["Input.UserName"] = "Outage_Student",
+            ["Input.Password"] = AccountFixture.Password,
+            ["Input.ConfirmPassword"] = AccountFixture.Password,
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains("We couldn't confirm that registration went through. Try again later or use Resend email confirmation.", body);
+        Assert.Contains("class=\"alert alert-danger\" role=\"alert\"", body);
+        Assert.DoesNotContain("Confirmation link sent.", body);
+        Assert.DoesNotContain(AccountFixture.LookupDiagnostic, body);
+        Assert.Equal(0, sender.Attempts);
+        Assert.Null(fixture.CreatedUser);
+    }
+
+    [Theory]
     [InlineData(true, false, "Confirmation link sent. Check your email to finish signing up.")]
     [InlineData(false, false, "We couldn't send a confirmation link. Use Resend email confirmation to try again.")]
     [InlineData(true, true, "If you still need a confirmation link, use Resend email confirmation.")]
@@ -743,6 +834,11 @@ public sealed class AccountRequestOfflineTests
         var expected = failLookup ? "Could not sign in right now. Please try again later."
             : email == fixture.User.UserName ? "not a valid e-mail address" : "Invalid login attempt.";
         Assert.Contains(expected, page);
+        if (failLookup)
+        {
+            Assert.Contains("class=\"alert alert-danger\" role=\"alert\"", page);
+        }
+
         Assert.DoesNotContain(AccountFixture.LookupDiagnostic, page);
     }
 
@@ -1319,6 +1415,7 @@ public sealed class AccountRequestOfflineTests
         None,
         Conflict,
         StorageUnavailable,
+        DatabaseUpdate,
     }
 
     private sealed class OfflineUserStore(PostgresIdentityDbContext context, bool allowSignup, AccountFixture? account)
@@ -1357,7 +1454,7 @@ public sealed class AccountRequestOfflineTests
             }
 
             var user = account?.User;
-            if (user is null || user.Id != userId || account!.EmailChangeOutcome is null)
+            if (user is null || user.Id != userId || (account!.EmailChangeOutcome is null && account.UpdateFailure == UpdateFailure.None))
             {
                 return Task.FromResult(user?.Id == userId ? user : null);
             }
@@ -1471,7 +1568,7 @@ public sealed class AccountRequestOfflineTests
                 return Task.FromResult(IdentityResult.Success);
             }
 
-            if (account is null || user != account.User)
+            if (account is null || user.Id != account.User.Id)
             {
                 throw new InvalidOperationException("Only the seeded account fixture can be updated.");
             }
@@ -1479,6 +1576,11 @@ public sealed class AccountRequestOfflineTests
             if (account.UpdateFailure == UpdateFailure.StorageUnavailable)
             {
                 throw new NpgsqlException("Simulated password write failure.");
+            }
+
+            if (account.UpdateFailure == UpdateFailure.DatabaseUpdate)
+            {
+                throw new Microsoft.EntityFrameworkCore.DbUpdateException("Simulated EF write failure.");
             }
 
             if (account.UpdateFailure == UpdateFailure.Conflict)
