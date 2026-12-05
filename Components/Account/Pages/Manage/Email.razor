@@ -11,6 +11,7 @@
 @inject IEmailSender<ApplicationUser> EmailSender
 @inject NavigationManager NavigationManager
 @inject IdentityRedirectManager RedirectManager
+@inject ConfirmationSendCooldown ConfirmationCooldown
 
 <PageTitle>Manage email</PageTitle>
 
@@ -156,27 +157,50 @@
 
     private async Task OnSendEmailVerificationAsync()
     {
-        if (email is null)
-        {
-            return;
-        }
-
         if (user is null)
         {
-            RedirectManager.RedirectTo("Account/InvalidUser");
             return;
         }
 
-        var userId = await UserManager.GetUserIdAsync(user);
-        var code = await UserManager.GenerateEmailConfirmationTokenAsync(user);
-        code = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(code));
-        var callbackUrl = NavigationManager.GetUriWithQueryParameters(
-            NavigationManager.ToAbsoluteUri("Account/ConfirmEmail").AbsoluteUri,
-            new Dictionary<string, object?> { ["userId"] = userId, ["code"] = code });
+        if (user.EmailConfirmed || email is not { } currentEmail || !AccountEmailChange.IsValidAddress(currentEmail)
+            || string.IsNullOrWhiteSpace(user.NormalizedEmail))
+        {
+            message = "A verification email is unavailable for your current address.";
+            return;
+        }
 
-        await EmailSender.SendConfirmationLinkAsync(user, email, HtmlEncoder.Default.Encode(callbackUrl));
+        const string sendFailed = "Error: Could not send the verification email. Please try again later.";
+        string callbackUrl;
+        try
+        {
+            var userId = await UserManager.GetUserIdAsync(user);
+            var token = await UserManager.GenerateEmailConfirmationTokenAsync(user);
+            var code = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token));
+            callbackUrl = NavigationManager.GetUriWithQueryParameters(
+                NavigationManager.ToAbsoluteUri("Account/ConfirmEmail").AbsoluteUri,
+                new Dictionary<string, object?> { ["userId"] = userId, ["code"] = code });
+        }
+        catch (Npgsql.NpgsqlException)
+        {
+            message = sendFailed;
+            return;
+        }
 
-        message = "Verification email sent. Please check your email.";
+        if (!ConfirmationCooldown.TryBeginAttempt(user))
+        {
+            message = "Please wait before requesting another verification email.";
+            return;
+        }
+
+        try
+        {
+            await EmailSender.SendConfirmationLinkAsync(user, currentEmail, HtmlEncoder.Default.Encode(callbackUrl));
+            message = "Verification email sent. Please check your email.";
+        }
+        catch (InvalidOperationException)
+        {
+            message = sendFailed;
+        }
     }
 
     private sealed class InputModel

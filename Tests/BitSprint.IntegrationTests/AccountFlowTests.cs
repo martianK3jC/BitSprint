@@ -1,12 +1,17 @@
+using System.Buffers.Text;
 using System.Net;
 using System.Text.RegularExpressions;
+using System.Text.Json;
 using BitSprint.Data;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
+using AccountFixture = BitSprint.IntegrationTests.FoundationTestHost.AccountFixture;
 using Xunit;
 
 namespace BitSprint.IntegrationTests;
@@ -20,7 +25,6 @@ public sealed class AccountFlowTests : IAsyncLifetime
 
     private readonly CaptureEmailSender mail = new();
     private readonly TestClock clock = new();
-    private readonly List<string> fixtureEmails = [];
     private readonly string password = $"B!{Guid.NewGuid():N}z9";
     private FoundationTestHost host = null!;
 
@@ -35,49 +39,21 @@ public sealed class AccountFlowTests : IAsyncLifetime
         });
     }
 
-    public async Task DisposeAsync()
-    {
-        if (host is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await using var scope = host.Services.CreateAsyncScope();
-            var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-            var approvedNames = fixtureEmails.Select(users.NormalizeName).ToArray();
-            var fixtureIds = await users.Users
-                .Where(user => user.NormalizedUserName != null && approvedNames.Contains(user.NormalizedUserName))
-                .Select(user => user.Id)
-                .ToArrayAsync();
-
-            foreach (var id in fixtureIds)
-            {
-                var user = await users.FindByIdAsync(id);
-                if (user is not null && approvedNames.Contains(user.NormalizedUserName))
-                {
-                    var result = await users.DeleteAsync(user);
-                    Assert.True(result.Succeeded, "Could not clean up a synthetic account.");
-                }
-            }
-        }
-        finally
-        {
-            await host.DisposeAsync();
-        }
-    }
+    public Task DisposeAsync() => host is null ? Task.CompletedTask : host.DisposeAsync().AsTask();
 
     [Fact]
     public async Task RegistrationSavesOneUnconfirmedAccountAndEmailsTheOnlyLink()
     {
-        var email = NewFixtureEmail();
+        var fixture = host.NewAccount();
+        var email = fixture.Email;
         using var client = host.CreateClient();
-        await RegisterSuccessfullyAsync(client, email);
+        await RegisterSuccessfullyAsync(client, fixture);
 
         var account = await GetAccountAsync(email);
         Assert.NotNull(account);
         Assert.False(account.Confirmed);
+        Assert.True(account.Alias == fixture.Alias, "Signup did not preserve the alias.");
+        Assert.True(account.NormalizedAlias == fixture.Alias.ToUpperInvariant(), "Signup did not normalize the alias.");
         Assert.Equal(1, mail.Attempts);
         var link = mail.DeliveredLink(0);
 
@@ -93,9 +69,10 @@ public sealed class AccountFlowTests : IAsyncLifetime
     [InlineData("letters-only")]
     public async Task InvalidRegistrationDoesNotSaveOrSend(string invalidPassword)
     {
-        var email = NewFixtureEmail();
+        var fixture = host.NewAccount();
+        var email = fixture.Email;
         using var client = host.CreateClient();
-        using var response = await RegisterAsync(client, email, invalidPassword);
+        using var response = await RegisterAsync(client, fixture, invalidPassword);
         var page = await ReadPageAsync(client, response);
 
         AssertPageContains(page, "must");
@@ -105,24 +82,89 @@ public sealed class AccountFlowTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task DuplicateRegistrationKeepsTheOriginalAccount()
+    public async Task InvalidAliasDoesNotSaveOrSend()
     {
-        var email = NewFixtureEmail();
+        var fixture = host.NewAccount(invalidAlias: true);
         using var client = host.CreateClient();
-        await RegisterSuccessfullyAsync(client, email);
-        var original = await GetAccountAsync(email);
+        using var response = await RegisterAsync(client, fixture, password);
+        var page = WebUtility.HtmlDecode(await ReadPageAsync(client, response));
+
+        AssertPageContains(page, "Use 3–24 letters, digits, or underscores, starting with a letter.");
+        Assert.Equal(0, await CountMatchingAccountsAsync(fixture, fixture));
+        Assert.Equal(0, mail.Attempts);
+        await AssertProtectedPageRequiresLoginAsync(client);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DuplicateRegistrationKeepsTheOriginalAccount(bool claimEmail)
+    {
+        var fixture = host.NewAccount();
+        var competing = ConflictingSignup(fixture, host.NewAccount(), claimEmail);
+        using var client = host.CreateClient();
+        await RegisterSuccessfullyAsync(client, fixture);
+        var original = await GetAccountAsync(fixture.Email);
         Assert.NotNull(original);
 
-        using var duplicate = await RegisterAsync(client, email.ToUpperInvariant(), password);
-        var page = await ReadPageAsync(client, duplicate);
-        AssertMailOnly(page);
-        Assert.True(!string.IsNullOrWhiteSpace(ReadStatus(page)), "Duplicate registration showed no feedback.");
-        var existing = await GetAccountAsync(email);
+        using var duplicate = await RegisterAsync(client, competing, password);
+        await AssertRegistrationConflictAsync(client, duplicate);
+        var existing = await GetAccountAsync(fixture.Email);
         Assert.NotNull(existing);
-        Assert.True(original.Id == existing.Id, "Duplicate registration changed the account ID.");
-        Assert.False(existing.Confirmed);
+        Assert.True(original == existing, "Duplicate registration changed the original account.");
+        Assert.Equal(1, await CountMatchingAccountsAsync(fixture, competing));
         Assert.Equal(1, mail.Attempts);
+        Assert.Equal(1, mail.DeliveredCount);
         await AssertProtectedPageRequiresLoginAsync(client);
+    }
+
+    [Theory]
+    [InlineData(true, "EmailIndex")]
+    [InlineData(false, "UserNameIndex")]
+    public async Task ConcurrentRegistrationPersistsOnlyOneClaim(bool claimEmail, string index)
+    {
+        var first = host.NewAccount();
+        var second = ConflictingSignup(first, host.NewAccount(), claimEmail);
+        using var firstClient = host.CreateClient();
+        using var secondClient = host.CreateClient();
+        host.SynchronizeNextTwoSignups();
+
+        var responses = await Task.WhenAll(RegisterAsync(firstClient, first, password),
+            RegisterAsync(secondClient, second, password));
+        using var firstResponse = responses[0];
+        using var secondResponse = responses[1];
+
+        Assert.Equal(index, Assert.Single(host.SignupRaceConflicts));
+        Assert.Equal(1, await CountMatchingAccountsAsync(first, second));
+        Assert.Equal(1, mail.Attempts);
+        Assert.Equal(1, mail.DeliveredCount);
+        var winningId = QueryHelpers.ParseQuery(mail.DeliveredLink(0).Query)["userId"].ToString();
+        var winner = await GetAccountAsync(first.Email);
+        if (!claimEmail && winner is null)
+        {
+            winner = await GetAccountAsync(second.Email);
+        }
+
+        Assert.NotNull(winner);
+        Assert.True(winner.Id == winningId, "The confirmation link was not issued for the persisted winner.");
+        var firstWon = winner.Alias == first.Alias && winner.Email == first.Email;
+        var secondWon = winner.Alias == second.Alias && winner.Email == second.Email;
+        Assert.True(firstWon || secondWon, "The saved identifiers did not match either submission.");
+        await AssertRegistrationConflictAsync(firstWon ? secondClient : firstClient,
+            firstWon ? secondResponse : firstResponse);
+        await AssertProtectedPageRequiresLoginAsync(firstClient);
+        await AssertProtectedPageRequiresLoginAsync(secondClient);
+    }
+
+    private static AccountFixture ConflictingSignup(AccountFixture original, AccountFixture other, bool claimEmail) =>
+        claimEmail ? other with { Email = original.Email.ToUpperInvariant() }
+            : other with { Alias = original.Alias.ToUpperInvariant() };
+
+    private async Task AssertRegistrationConflictAsync(HttpClient client, HttpResponseMessage response)
+    {
+        var page = await ReadPageAsync(client, response);
+        AssertMailOnly(page);
+        AssertPageContains(ReadStatus(page), "Could not register with those details.");
     }
 
     [Theory]
@@ -130,9 +172,10 @@ public sealed class AccountFlowTests : IAsyncLifetime
     [InlineData(true)]
     public async Task TamperedOrExpiredConfirmationLeavesAccountUnconfirmed(bool expired)
     {
-        var email = NewFixtureEmail();
+        var fixture = host.NewAccount();
+        var email = fixture.Email;
         using var client = host.CreateClient();
-        await RegisterSuccessfullyAsync(client, email);
+        await RegisterSuccessfullyAsync(client, fixture);
         var original = await GetAccountAsync(email);
         Assert.NotNull(original);
 
@@ -166,14 +209,15 @@ public sealed class AccountFlowTests : IAsyncLifetime
     [Fact]
     public async Task ResendSharesSignupCooldownAndHidesAccountState()
     {
-        var email = NewFixtureEmail();
+        var fixture = host.NewAccount();
+        var email = fixture.Email;
         using var client = host.CreateClient();
-        await RegisterSuccessfullyAsync(client, email);
+        await RegisterSuccessfullyAsync(client, fixture);
 
         clock.Advance(TimeSpan.FromSeconds(59));
         var cooldownStatus = await ResendAsync(client, email.ToUpperInvariant());
         Assert.Equal(1, mail.Attempts);
-        var unknownStatus = await ResendAsync(client, NewFixtureEmail());
+        var unknownStatus = await ResendAsync(client, host.NewEmailAddress());
         Assert.True(cooldownStatus == unknownStatus, "Resend disclosed account state.");
         Assert.Equal(1, mail.Attempts);
 
@@ -193,10 +237,11 @@ public sealed class AccountFlowTests : IAsyncLifetime
     [Fact]
     public async Task PostSaveMailFailureCanBeRecoveredByResend()
     {
-        var email = NewFixtureEmail();
+        var fixture = host.NewAccount();
+        var email = fixture.Email;
         using var client = host.CreateClient();
         mail.FailNextDelivery = true;
-        using var response = await RegisterAsync(client, email, password);
+        using var response = await RegisterAsync(client, fixture, password);
         var page = await ReadPageAsync(client, response);
         AssertMailOnly(page);
         Assert.True(Regex.IsMatch(ReadStatus(page), "(?i)(could not|couldn't|unable to|failed to) send"),
@@ -209,7 +254,12 @@ public sealed class AccountFlowTests : IAsyncLifetime
         Assert.NotNull(saved);
         Assert.False(saved.Confirmed);
 
-        clock.Advance(TimeSpan.FromSeconds(60));
+        clock.Advance(TimeSpan.FromSeconds(60) - TimeSpan.FromTicks(1));
+        await ResendAsync(client, email.ToUpperInvariant());
+        Assert.Equal(1, mail.Attempts);
+        Assert.Equal(0, mail.DeliveredCount);
+
+        clock.Advance(TimeSpan.FromTicks(1));
         await ResendAsync(client, email);
         Assert.Equal(2, mail.Attempts);
         Assert.Equal(1, mail.DeliveredCount);
@@ -219,10 +269,11 @@ public sealed class AccountFlowTests : IAsyncLifetime
     [Fact]
     public async Task RetryAfterAnUnobservedResponseKeepsTheSavedAccount()
     {
-        var email = NewFixtureEmail();
+        var fixture = host.NewAccount();
+        var email = fixture.Email;
         // Model the browser losing the outcome after the server handled the first POST.
         using (var firstClient = host.CreateClient())
-        using (await RegisterAsync(firstClient, email, password))
+        using (await RegisterAsync(firstClient, fixture, password))
         {
         }
 
@@ -232,7 +283,7 @@ public sealed class AccountFlowTests : IAsyncLifetime
         Assert.Equal(1, mail.Attempts);
 
         using var retryClient = host.CreateClient();
-        using var retry = await RegisterAsync(retryClient, email, password);
+        using var retry = await RegisterAsync(retryClient, fixture, password);
         AssertMailOnly(await ReadPageAsync(retryClient, retry));
         var existing = await GetAccountAsync(email);
         Assert.NotNull(existing);
@@ -245,39 +296,213 @@ public sealed class AccountFlowTests : IAsyncLifetime
         await ConfirmAndSignInAsync(retryClient, email, mail.DeliveredLink(1), saved.Id);
     }
 
-    private string NewFixtureEmail()
+    [Fact]
+    public async Task VerifiedEmailChangePreservesIdentityAndMovesSignInAndRecovery()
     {
-        var email = host.NewEmailAddress();
-        fixtureEmails.Add(email);
-        return email;
+        const string managePath = "/Account/Manage/Email";
+        const string confirmHandler = "confirm-email-change";
+        const string invalid = "This email change link is invalid or expired.";
+        var owner = host.NewAccount();
+        var other = host.NewAccount();
+        var destination = host.NewEmailAddress();
+        using var ownerClient = host.CreateClient();
+        using var otherClient = host.CreateClient();
+        var before = await RegisterConfirmAndSignInAsync(ownerClient, owner);
+        var otherBefore = await RegisterConfirmAndSignInAsync(otherClient, other);
+
+        using var request = await PostFormAsync(ownerClient, managePath, "change-email",
+            new() { ["Input.NewEmail"] = destination });
+        var requestPage = await ReadPageAsync(ownerClient, request);
+        AssertPageContains(requestPage, "Confirmation link to change email sent.");
+        AssertMailOnly(requestPage);
+        var changeLink = mail.ChangeLink;
+        Assert.True(mail.ChangeRecipient == destination, "The change link was not delivered to the proposed address.");
+
+        using var opening = await ownerClient.GetAsync(changeLink.PathAndQuery);
+        Assert.Equal(HttpStatusCode.OK, opening.StatusCode);
+        Assert.True(before == await GetAccountAsync(owner.Email), "Opening the link changed the current account.");
+        Assert.Null(await GetAccountAsync(destination));
+        using (var beforeConfirmation = host.CreateClient())
+        {
+            using var oldLogin = await SignInAsync(beforeConfirmation, owner.Email);
+            Assert.Equal(HttpStatusCode.Redirect, oldLogin.StatusCode);
+        }
+
+        using var wrongAccount = await otherClient.GetAsync(changeLink.PathAndQuery);
+        Assert.Equal(HttpStatusCode.OK, wrongAccount.StatusCode);
+        AssertPageContains(await wrongAccount.Content.ReadAsStringAsync(), invalid);
+        using var wrongPost = await SendFormAsync(otherClient, changeLink.PathAndQuery,
+            new() { ["_handler"] = confirmHandler });
+        if (wrongPost.StatusCode != HttpStatusCode.BadRequest)
+        {
+            Assert.Equal(HttpStatusCode.OK, wrongPost.StatusCode);
+            AssertPageContains(await wrongPost.Content.ReadAsStringAsync(), invalid);
+        }
+
+        var invalidPath = QueryHelpers.AddQueryString(changeLink.AbsolutePath, new Dictionary<string, string?>
+        {
+            ["userId"] = before.Id,
+            ["email"] = destination,
+            ["code"] = WebEncoders.Base64UrlEncode("invalid-test-token"u8.ToArray()),
+        });
+        using var invalidPost = await PostFormAsync(ownerClient, invalidPath, confirmHandler, new());
+        Assert.Equal(HttpStatusCode.OK, invalidPost.StatusCode);
+        AssertPageContains(await invalidPost.Content.ReadAsStringAsync(), invalid);
+        Assert.True(before == await GetAccountAsync(owner.Email), "A rejected change updated the original account.");
+        Assert.True(otherBefore == await GetAccountAsync(other.Email), "A rejected change updated a different account.");
+        Assert.Null(await GetAccountAsync(destination));
+
+        using var validPost = await PostFormAsync(ownerClient, changeLink.PathAndQuery, confirmHandler, new());
+        Assert.Equal(HttpStatusCode.OK, validPost.StatusCode);
+        AssertPageContains(await validPost.Content.ReadAsStringAsync(), "Your email has been changed.");
+        var expected = before with { Email = destination, NormalizedEmail = destination.ToUpperInvariant() };
+        Assert.True(expected == await GetAccountAsync(destination), "The verified change did not preserve the expected Identity fields.");
+        Assert.Null(await GetAccountAsync(owner.Email));
+
+        using var replay = await PostFormAsync(ownerClient, changeLink.PathAndQuery, confirmHandler, new());
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        AssertPageContains(await replay.Content.ReadAsStringAsync(), invalid);
+        Assert.True(expected == await GetAccountAsync(destination), "Replaying the link changed the account.");
+
+        using var fresh = host.CreateClient();
+        using var oldAddress = await SignInAsync(fresh, owner.Email);
+        Assert.Equal(HttpStatusCode.OK, oldAddress.StatusCode);
+        await AssertProtectedPageRequiresLoginAsync(fresh);
+        using var newAddress = await SignInAsync(fresh, destination);
+        Assert.Equal(HttpStatusCode.Redirect, newAddress.StatusCode);
+        using var protectedPage = await fresh.GetAsync("/auth");
+        Assert.Equal(HttpStatusCode.OK, protectedPage.StatusCode);
+
+        var oldFeedback = await RequestPasswordResetAsync(fresh, owner.Email);
+        Assert.Equal(0, mail.ResetDeliveries);
+        var newFeedback = await RequestPasswordResetAsync(fresh, destination);
+        Assert.True(oldFeedback == newFeedback, "Password recovery disclosed whether the address was current.");
+        Assert.Equal(1, mail.ResetDeliveries);
+        Assert.True(mail.ResetRecipient == destination, "Password recovery did not use the new address.");
+    }
+
+    [Fact]
+    public async Task PersistedPasskeyOptionsBindToTheAccountEmailOrAllowDiscovery()
+    {
+        var owner = host.NewAccount();
+        var other = host.NewAccount();
+        using var ownerClient = host.CreateClient();
+        using var otherClient = host.CreateClient();
+        var ownerAccount = await RegisterConfirmAndSignInAsync(ownerClient, owner);
+        var otherAccount = await RegisterConfirmAndSignInAsync(otherClient, other);
+        var credentialId = Guid.NewGuid().ToByteArray();
+
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var user = await users.FindByIdAsync(ownerAccount.Id);
+            Assert.NotNull(user);
+            var passkey = new UserPasskeyInfo(credentialId, [1], DateTimeOffset.UtcNow, 0,
+                ["internal"], true, false, false, [], []);
+            Assert.True((await users.AddOrUpdatePasskeyAsync(user, passkey)).Succeeded,
+                "Could not seed the synthetic passkey through the real Identity store.");
+        }
+
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var reloaded = await users.FindByIdAsync(ownerAccount.Id);
+            Assert.NotNull(reloaded);
+            var persisted = Assert.Single(await users.GetPasskeysAsync(reloaded));
+            Assert.True(credentialId.SequenceEqual(persisted.CredentialId), "The passkey did not round-trip.");
+            var unrelated = await users.FindByIdAsync(otherAccount.Id);
+            Assert.NotNull(unrelated);
+            Assert.Empty(await users.GetPasskeysAsync(unrelated));
+        }
+
+        using var anonymous = host.CreateClient();
+        var directed = await RequestPasskeyOptionsAsync(anonymous, owner.Email.ToUpperInvariant());
+        var unrelatedOptions = await RequestPasskeyOptionsAsync(anonymous, other.Email);
+        var discoverable = await RequestPasskeyOptionsAsync(anonymous, "");
+        var encodedCredential = Base64Url.EncodeToString(credentialId);
+        Assert.Contains(encodedCredential, directed.Credentials);
+        Assert.True(directed.SubjectId == ownerAccount.Id, "The directed challenge did not bind to the owner.");
+        Assert.DoesNotContain(encodedCredential, unrelatedOptions.Credentials);
+        Assert.True(unrelatedOptions.SubjectId == otherAccount.Id, "The other address did not bind to its own account.");
+        Assert.Empty(discoverable.Credentials);
+        Assert.Null(discoverable.SubjectId);
+    }
+
+    private async Task<AccountState> RegisterConfirmAndSignInAsync(HttpClient client, AccountFixture fixture)
+    {
+        var deliveryIndex = mail.DeliveredCount;
+        await RegisterSuccessfullyAsync(client, fixture);
+        var account = await GetAccountAsync(fixture.Email);
+        Assert.NotNull(account);
+        await ConfirmAndSignInAsync(client, fixture.Email, mail.DeliveredLink(deliveryIndex), account.Id);
+        return account with { Confirmed = true };
+    }
+
+    private async Task<string> RequestPasswordResetAsync(HttpClient client, string email)
+    {
+        using var response = await PostFormAsync(client, "/Account/ForgotPassword", "forgot-password",
+            new() { ["Input.Email"] = email });
+        var page = await ReadPageAsync(client, response);
+        AssertMailOnly(page);
+        return ReadStatus(page);
+    }
+
+    private async Task<(string[] Credentials, string? SubjectId)> RequestPasskeyOptionsAsync(HttpClient client, string email)
+    {
+        using var response = await SendFormAsync(client, "/Account/PasskeyRequestOptions", new() { ["email"] = email });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var options = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var allowed = options.RootElement.GetProperty("allowCredentials").EnumerateArray()
+            .Select(item => item.GetProperty("id").GetString()!).ToArray();
+
+        var cookieOptions = host.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get(IdentityConstants.TwoFactorUserIdScheme);
+        var cookies = response.Headers.GetValues("Set-Cookie").Select(value => SetCookieHeaderValue.Parse(value));
+        var stateCookie = Assert.Single(cookies, cookie => cookie.Name.Value == cookieOptions.Cookie.Name);
+        var ticket = cookieOptions.TicketDataFormat.Unprotect(stateCookie.Value.Value);
+        Assert.NotNull(ticket);
+        using var state = JsonDocument.Parse(ticket.Properties.Items["PasskeyState"]!);
+        return (allowed, state.RootElement.TryGetProperty("userId", out var value) ? value.GetString() : null);
     }
 
     private async Task<AccountState?> GetAccountAsync(string email)
     {
         await using var scope = host.Services.CreateAsyncScope();
         var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var normalizedName = users.NormalizeName(email);
-        return await users.Users.AsNoTracking()
-            .Where(user => user.NormalizedUserName == normalizedName)
-            .Select(user => new AccountState(user.Id, user.EmailConfirmed))
-            .SingleOrDefaultAsync();
+        var user = await users.FindByEmailAsync(email);
+        return user is null ? null : new(user.Id, user.Email, user.UserName, user.NormalizedUserName,
+            user.NormalizedEmail, user.EmailConfirmed);
     }
 
-    private async Task RegisterSuccessfullyAsync(HttpClient client, string email)
+    private async Task<int> CountMatchingAccountsAsync(AccountFixture first, AccountFixture second)
     {
-        using var response = await RegisterAsync(client, email, password);
+        await using var scope = host.Services.CreateAsyncScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var emails = new[] { users.NormalizeEmail(first.Email), users.NormalizeEmail(second.Email) };
+        var aliases = new[] { users.NormalizeName(first.Alias), users.NormalizeName(second.Alias) };
+        return await users.Users.CountAsync(user =>
+            emails.Contains(user.NormalizedEmail) || aliases.Contains(user.NormalizedUserName));
+    }
+
+    private async Task RegisterSuccessfullyAsync(HttpClient client, AccountFixture fixture)
+    {
+        using var response = await RegisterAsync(client, fixture, password);
         var page = await ReadPageAsync(client, response);
         AssertPageContains(page, "check your email");
         AssertMailOnly(page);
     }
 
-    private static Task<HttpResponseMessage> RegisterAsync(HttpClient client, string email, string suppliedPassword) =>
-        PostFormAsync(client, RegisterPath, "register", new()
+    private Task<HttpResponseMessage> RegisterAsync(HttpClient client, AccountFixture fixture, string suppliedPassword)
+    {
+        host.TrackSignup(fixture);
+        return PostFormAsync(client, RegisterPath, "register", new()
         {
-            ["Input.Email"] = email,
+            ["Input.Email"] = fixture.Email,
+            ["Input.UserName"] = fixture.Alias,
             ["Input.Password"] = suppliedPassword,
             ["Input.ConfirmPassword"] = suppliedPassword
         });
+    }
 
     private Task<HttpResponseMessage> SignInAsync(HttpClient client, string email) =>
         PostFormAsync(client, LoginPath, "login", new()
@@ -339,6 +564,12 @@ public sealed class AccountFlowTests : IAsyncLifetime
             fields.Add("__RequestVerificationToken", token);
         }
 
+        return await SendFormAsync(client, path, fields);
+    }
+
+    private static async Task<HttpResponseMessage> SendFormAsync(
+        HttpClient client, string path, Dictionary<string, string> fields)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Post, path)
         {
             Content = new FormUrlEncodedContent(fields)
@@ -401,23 +632,37 @@ public sealed class AccountFlowTests : IAsyncLifetime
     private void AssertMailOnly(string text)
     {
         var decoded = WebUtility.UrlDecode(WebUtility.HtmlDecode(text));
-        Assert.False(decoded.Contains($"{ConfirmPath}?", StringComparison.OrdinalIgnoreCase) ||
-            mail.ContainsConfirmationCode(decoded), "The account response exposed a confirmation link or code.");
+        Assert.False(decoded.Contains($"{ConfirmPath}?", StringComparison.OrdinalIgnoreCase)
+            || decoded.Contains("/Account/ConfirmEmailChange?", StringComparison.OrdinalIgnoreCase)
+            || decoded.Contains("/Account/ResetPassword?", StringComparison.OrdinalIgnoreCase)
+            || mail.ContainsConfirmationCode(decoded), "The account response exposed an emailed link or code.");
     }
 
-    private sealed record AccountState(string Id, bool Confirmed);
+    private sealed record AccountState(string Id, string? Email, string? Alias, string? NormalizedAlias,
+        string? NormalizedEmail, bool Confirmed);
 
     private sealed class CaptureEmailSender : IEmailSender<ApplicationUser>
     {
+        private readonly Lock captureLock = new();
         private readonly List<Uri> links = [];
         private readonly List<string> attemptedCodes = [];
+        private Uri? changeLink;
 
         public bool FailNextDelivery { get; set; }
-        public int Attempts => attemptedCodes.Count;
+        public int Attempts { get; private set; }
         public int DeliveredCount => links.Count;
+        public Uri ChangeLink => changeLink ?? throw new InvalidOperationException("No email change link was captured.");
+        public string? ChangeRecipient { get; private set; }
+        public int ResetDeliveries { get; private set; }
+        public string? ResetRecipient { get; private set; }
 
-        public bool ContainsConfirmationCode(string text) =>
-            attemptedCodes.Any(code => text.Contains(code, StringComparison.Ordinal));
+        public bool ContainsConfirmationCode(string text)
+        {
+            lock (captureLock)
+            {
+                return attemptedCodes.Any(code => text.Contains(code, StringComparison.Ordinal));
+            }
+        }
 
         public Uri DeliveredLink(int index)
         {
@@ -427,28 +672,59 @@ public sealed class AccountFlowTests : IAsyncLifetime
 
         public Task SendConfirmationLinkAsync(ApplicationUser user, string email, string confirmationLink)
         {
-            var decoded = WebUtility.HtmlDecode(confirmationLink);
-            Assert.True(Uri.TryCreate(decoded, UriKind.Absolute, out var link)
-                && link.Scheme == "https" && link.Host == "localhost" && link.AbsolutePath == ConfirmPath,
-                "The email did not contain a valid confirmation link.");
-            var code = QueryHelpers.ParseQuery(link!.Query)["code"].ToString();
-            Assert.True(code.Length > 0, "The email did not contain a confirmation code.");
-            attemptedCodes.Add(code);
-
-            if (FailNextDelivery)
+            var link = ParseLink(confirmationLink);
+            lock (captureLock)
             {
-                FailNextDelivery = false;
-                throw new InvalidOperationException("Could not send mail to local Mailpit.");
-            }
+                RememberCode(link);
+                if (link.AbsolutePath == "/Account/ConfirmEmailChange")
+                {
+                    changeLink = link;
+                    ChangeRecipient = email;
+                    return Task.CompletedTask;
+                }
 
-            links.Add(link);
+                Assert.True(link.AbsolutePath == ConfirmPath, "Unexpected confirmation link path.");
+                Attempts++;
+                if (FailNextDelivery)
+                {
+                    FailNextDelivery = false;
+                    throw new InvalidOperationException("Simulated confirmation delivery failure.");
+                }
+
+                links.Add(link);
+                return Task.CompletedTask;
+            }
+        }
+
+        public Task SendPasswordResetLinkAsync(ApplicationUser user, string email, string resetLink)
+        {
+            var link = ParseLink(resetLink);
+            Assert.True(link.AbsolutePath == "/Account/ResetPassword", "Unexpected recovery link path.");
+            lock (captureLock)
+            {
+                RememberCode(link);
+                ResetDeliveries++;
+                ResetRecipient = email;
+            }
             return Task.CompletedTask;
         }
 
-        public Task SendPasswordResetLinkAsync(ApplicationUser user, string email, string resetLink) =>
-            throw new InvalidOperationException("Unexpected password reset during an account-flow test.");
-
         public Task SendPasswordResetCodeAsync(ApplicationUser user, string email, string resetCode) =>
-            throw new InvalidOperationException("Unexpected password reset during an account-flow test.");
+            throw new InvalidOperationException("Unexpected password reset code during an account-flow test.");
+
+        private static Uri ParseLink(string text)
+        {
+            Assert.True(Uri.TryCreate(WebUtility.HtmlDecode(text), UriKind.Absolute, out var link)
+                && link.Scheme == "https" && link.Host == "localhost",
+                "The email did not contain a valid local link.");
+            return link!;
+        }
+
+        private void RememberCode(Uri link)
+        {
+            var code = QueryHelpers.ParseQuery(link.Query)["code"].ToString();
+            Assert.True(code.Length > 0, "The email did not contain its expected code.");
+            attemptedCodes.Add(code);
+        }
     }
 }

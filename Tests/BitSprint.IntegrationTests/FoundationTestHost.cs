@@ -1,8 +1,11 @@
+using System.Collections.Concurrent;
 using BitSprint.Data;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -14,12 +17,16 @@ internal sealed class FoundationTestHost : IAsyncDisposable
 {
     private static readonly SemaphoreSlim OutageLock = new(1);
     private readonly AppFactory factory;
+    private readonly SignupWrites signupWrites;
     private readonly string runId = Guid.NewGuid().ToString("N");
+    private readonly HashSet<string> allocatedEmails = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> allocatedAliases = new(StringComparer.OrdinalIgnoreCase);
     private int accountNumber;
 
-    private FoundationTestHost(AppFactory factory)
+    private FoundationTestHost(AppFactory factory, SignupWrites signupWrites)
     {
         this.factory = factory;
+        this.signupWrites = signupWrites;
     }
 
     public IServiceProvider Services => factory.Services;
@@ -43,7 +50,12 @@ internal sealed class FoundationTestHost : IAsyncDisposable
             throw new InvalidOperationException("The approved test port must be a valid TCP port.");
         }
 
-        var factory = new AppFactory(configureTestServices: configureTestServices);
+        var signupWrites = new SignupWrites();
+        var factory = new AppFactory(configureTestServices: services =>
+        {
+            services.ConfigureDbContext<PostgresIdentityDbContext>(options => options.AddInterceptors(signupWrites));
+            configureTestServices?.Invoke(services);
+        });
         try
         {
             var dataSource = factory.Services.GetRequiredService<NpgsqlDataSource>();
@@ -55,7 +67,7 @@ internal sealed class FoundationTestHost : IAsyncDisposable
             }
 
             await VerifyTargetAsync(dataSource, database, role, cancellationToken);
-            return new FoundationTestHost(factory);
+            return new FoundationTestHost(factory, signupWrites);
         }
         catch
         {
@@ -66,8 +78,39 @@ internal sealed class FoundationTestHost : IAsyncDisposable
 
     public HttpClient CreateClient() => CreateClient(factory);
 
-    public string NewEmailAddress() =>
-        $"bitsprint-{runId}-{Interlocked.Increment(ref accountNumber)}@example.invalid";
+    public string NewEmailAddress()
+    {
+        var email = $"bitsprint-{runId}-{++accountNumber}@example.invalid";
+        allocatedEmails.Add(email);
+        return email;
+    }
+
+    public AccountFixture NewAccount(bool invalidAlias = false)
+    {
+        var email = NewEmailAddress();
+        var alias = $"Bs{runId[..12]}_{accountNumber:x}";
+        if (invalidAlias)
+        {
+            alias += "-";
+        }
+
+        allocatedAliases.Add(alias);
+        return new(email, alias);
+    }
+
+    public void TrackSignup(AccountFixture fixture)
+    {
+        if (!allocatedAliases.Contains(fixture.Alias) || !allocatedEmails.Contains(fixture.Email))
+        {
+            throw new InvalidOperationException("Signup tracking requires an address and alias allocated by this test host.");
+        }
+
+        signupWrites.Track(fixture);
+    }
+
+    public void SynchronizeNextTwoSignups() => signupWrites.Race = new SignupRace();
+
+    public IReadOnlyCollection<string> SignupRaceConflicts => signupWrites.Race!.Conflicts.ToArray();
 
     public async Task WithStorageUnavailableAsync(
         Func<HttpClient, Task> exercise, CancellationToken cancellationToken = default)
@@ -88,7 +131,123 @@ internal sealed class FoundationTestHost : IAsyncDisposable
         }
     }
 
-    public ValueTask DisposeAsync() => factory.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (signupWrites.AttemptedIds.IsEmpty)
+            {
+                return;
+            }
+
+            await CleanUpSignupsAsync(Services, signupWrites.AttemptedIds);
+        }
+        finally
+        {
+            await factory.DisposeAsync();
+        }
+    }
+
+    internal static async Task CleanUpSignupsAsync(
+        IServiceProvider services, IEnumerable<KeyValuePair<string, string>> attemptedIds)
+    {
+        var failures = 0;
+        foreach (var (id, expectedAlias) in attemptedIds)
+        {
+            try
+            {
+                await using var scope = services.CreateAsyncScope();
+                var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+                var user = await users.FindByIdAsync(id);
+                if (user is null || (user.Id == id && user.NormalizedUserName == expectedAlias
+                    && (await users.DeleteAsync(user)).Succeeded))
+                {
+                    continue;
+                }
+            }
+            catch (Exception)
+            {
+                // Continue teardown without including fixture identifiers or provider diagnostics in the failure.
+            }
+
+            failures++;
+        }
+
+        if (failures > 0)
+        {
+            throw new InvalidOperationException($"Could not complete synthetic account cleanup ({failures} failed).");
+        }
+    }
+
+    public sealed record AccountFixture(string Email, string Alias);
+
+    private sealed class SignupWrites : SaveChangesInterceptor
+    {
+        private readonly ConcurrentDictionary<(string Email, string Alias), byte> tracked = new();
+
+        public ConcurrentDictionary<string, string> AttemptedIds { get; } = new();
+        public SignupRace? Race { get; set; }
+
+        public void Track(AccountFixture fixture) =>
+            tracked.TryAdd((fixture.Email.ToUpperInvariant(), fixture.Alias.ToUpperInvariant()), 0);
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            foreach (var entry in eventData.Context!.ChangeTracker.Entries<ApplicationUser>())
+            {
+                var user = entry.Entity;
+                if (entry.State != EntityState.Added || user.NormalizedEmail is not { } email
+                    || user.NormalizedUserName is not { } alias || !tracked.ContainsKey((email, alias)))
+                {
+                    continue;
+                }
+
+                AttemptedIds.TryAdd(user.Id, alias);
+                if (Race is { } race)
+                {
+                    await race.WaitForBothAsync(cancellationToken);
+                }
+            }
+
+            return result;
+        }
+
+        public override Task SaveChangesFailedAsync(
+            DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+        {
+            if (Race is { } race && eventData.Exception.InnerException is PostgresException
+                {
+                    SqlState: PostgresErrorCodes.UniqueViolation,
+                    SchemaName: PostgresIdentityDbContext.Schema,
+                    TableName: "AspNetUsers",
+                    ConstraintName: { } index,
+                })
+            {
+                race.Conflicts.Enqueue(index);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class SignupRace
+    {
+        private readonly TaskCompletionSource bothReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int arrivals;
+
+        public ConcurrentQueue<string> Conflicts { get; } = new();
+
+        public Task WaitForBothAsync(CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref arrivals) == 2)
+            {
+                bothReady.SetResult();
+            }
+
+            return bothReady.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+        }
+    }
 
     private static HttpClient CreateClient(AppFactory appFactory) => appFactory.CreateClient(
         new WebApplicationFactoryClientOptions

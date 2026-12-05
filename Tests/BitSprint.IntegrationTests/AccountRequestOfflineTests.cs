@@ -31,6 +31,36 @@ public sealed class AccountRequestOfflineTests
     private static readonly byte[] KnownCredentialId = new byte[32];
 
     [Theory]
+    [InlineData("lookup")]
+    [InlineData("delete-result")]
+    [InlineData("delete-exception")]
+    [InlineData("alias-mismatch")]
+    [InlineData("id-mismatch")]
+    public async Task SignupCleanupChecksRemainingFixturesAfterFirstFailure(string firstFailure)
+    {
+        var cleanup = new SignupCleanupFixture(firstFailure);
+        var account = new AccountFixture { SignupCleanup = cleanup };
+        await using var app = new OfflineApp(account: account);
+        KeyValuePair<string, string>[] candidates =
+        [
+            new(SignupCleanupFixture.FirstId, SignupCleanupFixture.FirstAlias),
+            new(account.User.Id, account.User.NormalizedUserName!),
+        ];
+
+        var exception = await Record.ExceptionAsync(() => FoundationTestHost.CleanUpSignupsAsync(app.Services, candidates));
+
+        Assert.Equal(new[] { SignupCleanupFixture.FirstId, account.User.Id }, cleanup.Lookups);
+        Assert.NotSame(cleanup.LookupStores[0], cleanup.LookupStores[1]);
+        var expectedDeletes = firstFailure is "delete-result" or "delete-exception"
+            ? new[] { SignupCleanupFixture.FirstId, account.User.Id }
+            : new[] { account.User.Id };
+        Assert.Equal(expectedDeletes, cleanup.Deletes);
+        var error = Assert.IsType<InvalidOperationException>(exception);
+        Assert.Equal("Could not complete synthetic account cleanup (1 failed).", error.Message);
+        Assert.Null(error.InnerException);
+    }
+
+    [Theory]
     [InlineData("valid")]
     [InlineData("invalid")]
     [InlineData("expired")]
@@ -336,6 +366,132 @@ public sealed class AccountRequestOfflineTests
         await AssertNeutralResendAsync(client, "student@example.invalid");
         Assert.Equal(2, sender.Attempts);
         Assert.Equal(1, sender.DeliveredConfirmations);
+    }
+
+    [Theory]
+    [InlineData("confirmed")]
+    [InlineData("missing-email")]
+    [InlineData("missing-normalized-email")]
+    public async Task ManageEmailVerificationRequiresAnEligibleAccount(string state)
+    {
+        var fixture = new AccountFixture();
+        var sender = new OfflineEmailSender(true);
+        await using var app = new OfflineApp(sender, fixture);
+        using var client = await SignInForManageEmailAsync(app, fixture);
+
+        fixture.User.EmailConfirmed = state == "confirmed";
+        if (state == "missing-email")
+        {
+            fixture.User.Email = "";
+        }
+        if (state == "missing-normalized-email")
+        {
+            fixture.User.NormalizedEmail = null;
+        }
+
+        using var response = await SubmitManageVerificationAsync(client);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(0, sender.Attempts);
+        Assert.DoesNotContain("Verification email sent.", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task ManageEmailVerificationSharesPublicResendReservation()
+    {
+        var fixture = new AccountFixture();
+        var sender = new OfflineEmailSender(true);
+        var clock = new TestClock();
+        await using var app = new OfflineApp(sender, fixture, clock);
+        using var client = await SignInForManageEmailAsync(app, fixture);
+        fixture.User.EmailConfirmed = false;
+
+        await AssertNeutralResendAsync(client, "STUDENT@EXAMPLE.INVALID");
+        Assert.Equal(1, sender.DeliveredConfirmations);
+        clock.Advance(TimeSpan.FromSeconds(60) - TimeSpan.FromTicks(1));
+        using var blocked = await SubmitManageVerificationAsync(client);
+        Assert.Equal(HttpStatusCode.OK, blocked.StatusCode);
+        Assert.Equal(1, sender.Attempts);
+        Assert.DoesNotContain("Verification email sent.", await blocked.Content.ReadAsStringAsync());
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        using var allowed = await SubmitManageVerificationAsync(client);
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        var page = WebUtility.HtmlDecode(await allowed.Content.ReadAsStringAsync());
+        Assert.Contains("Verification email sent.", page);
+        Assert.DoesNotContain("/Account/ConfirmEmail?", page);
+        Assert.Equal(2, sender.Attempts);
+        Assert.Equal(2, sender.DeliveredConfirmations);
+        Assert.Equal(fixture.User.Email, sender.LastConfirmationRecipient);
+        Assert.Equal(fixture.User.Id, QueryHelpers.ParseQuery(new Uri(sender.LastConfirmationLink!).Query)["userId"].ToString());
+        Assert.Equal(0, fixture.Updates);
+    }
+
+    [Fact]
+    public async Task FailedManageEmailVerificationConsumesPublicResendReservation()
+    {
+        var fixture = new AccountFixture();
+        var sender = new OfflineEmailSender(false);
+        var clock = new TestClock();
+        await using var app = new OfflineApp(sender, fixture, clock);
+        using var client = await SignInForManageEmailAsync(app, fixture);
+        fixture.User.EmailConfirmed = false;
+
+        using var failed = await SubmitManageVerificationAsync(client);
+        Assert.Equal(HttpStatusCode.OK, failed.StatusCode);
+        var page = await failed.Content.ReadAsStringAsync();
+        Assert.Contains("Could not send the verification email. Please try again later.", page);
+        Assert.DoesNotContain("Simulated delivery failure", page);
+        Assert.DoesNotContain("Verification email sent.", page);
+        Assert.Equal(1, sender.Attempts);
+        Assert.Equal(0, sender.DeliveredConfirmations);
+
+        sender.SendSucceeds = true;
+        clock.Advance(TimeSpan.FromSeconds(60) - TimeSpan.FromTicks(1));
+        await AssertNeutralResendAsync(client, "STUDENT@EXAMPLE.INVALID");
+        Assert.Equal(1, sender.Attempts);
+        Assert.Equal(0, sender.DeliveredConfirmations);
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        await AssertNeutralResendAsync(client, fixture.User.Email!);
+        Assert.Equal(2, sender.Attempts);
+        Assert.Equal(1, sender.DeliveredConfirmations);
+    }
+
+    [Fact]
+    public async Task FailedSignupConsumesPublicResendReservation()
+    {
+        const string email = "new-student@example.invalid";
+        var fixture = new AccountFixture();
+        var sender = new OfflineEmailSender(false);
+        var clock = new TestClock();
+        await using var app = new OfflineApp(sender, fixture, clock);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+        using var signup = await PostAsync(client, "/Account/Register", new()
+        {
+            ["_handler"] = "register",
+            ["Input.Email"] = email,
+            ["Input.UserName"] = "New_Student",
+            ["Input.Password"] = AccountFixture.Password,
+            ["Input.ConfirmPassword"] = AccountFixture.Password,
+        });
+        Assert.Equal(HttpStatusCode.OK, signup.StatusCode);
+        var saved = Assert.IsType<ApplicationUser>(fixture.CreatedUser);
+        Assert.False(saved.EmailConfirmed);
+        Assert.Equal(1, sender.Attempts);
+        Assert.Equal(0, sender.DeliveredConfirmations);
+
+        sender.SendSucceeds = true;
+        clock.Advance(TimeSpan.FromSeconds(60) - TimeSpan.FromTicks(1));
+        await AssertNeutralResendAsync(client, email.ToUpperInvariant());
+        Assert.Equal(1, sender.Attempts);
+        Assert.Equal(0, sender.DeliveredConfirmations);
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        await AssertNeutralResendAsync(client, email);
+        Assert.Equal(2, sender.Attempts);
+        Assert.Equal(1, sender.DeliveredConfirmations);
+        Assert.Equal(saved.Id, QueryHelpers.ParseQuery(new Uri(sender.LastConfirmationLink!).Query)["userId"].ToString());
     }
 
     [Theory]
@@ -834,6 +990,37 @@ public sealed class AccountRequestOfflineTests
         Assert.DoesNotContain("Simulated", page);
     }
 
+    private static async Task<HttpClient> SignInForManageEmailAsync(OfflineApp app, AccountFixture fixture)
+    {
+        fixture.User.EmailConfirmed = true;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        try
+        {
+            using var login = await PostAsync(client, "/Account/Login", new()
+            {
+                ["_handler"] = "login",
+                ["Input.Email"] = fixture.User.Email!,
+                ["Input.Password"] = AccountFixture.Password,
+            });
+            Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    private static Task<HttpResponseMessage> SubmitManageVerificationAsync(HttpClient client) =>
+        PostAsync(client, "/Account/Manage/Email", new()
+        {
+            ["_handler"] = "send-verification",
+            ["Input.NewEmail"] = "known@example.invalid",
+            ["userId"] = KnownUser.Id,
+        });
+
     private static async Task AssertNeutralResendAsync(HttpClient client, string email)
     {
         using var response = await PostEmailAsync(client, "/Account/ResendEmailConfirmation", "resend-email-confirmation", email);
@@ -921,6 +1108,7 @@ public sealed class AccountRequestOfflineTests
             NormalizedEmail = "STUDENT@EXAMPLE.INVALID",
             SecurityStamp = "offline-test-stamp",
         };
+        public SignupCleanupFixture? SignupCleanup { get; init; }
         public ApplicationUser? CreatedUser { get; set; }
         public bool FailLookup { get; init; }
         public bool FailIdLookup { get; set; }
@@ -929,6 +1117,49 @@ public sealed class AccountRequestOfflineTests
         public string? EmailChangeOutcome { get; init; }
         public bool RecoveryReadPending { get; set; }
         public int FreshRecoveryReads { get; set; }
+    }
+
+    private sealed class SignupCleanupFixture(string firstFailure)
+    {
+        public const string FirstId = "offline-first-fixture";
+        public const string FirstAlias = "FIRST_FIXTURE";
+        public List<string> Lookups { get; } = [];
+        public List<OfflineUserStore> LookupStores { get; } = [];
+        public List<string> Deletes { get; } = [];
+
+        public ApplicationUser? Find(string id, ApplicationUser other, OfflineUserStore store)
+        {
+            Lookups.Add(id);
+            LookupStores.Add(store);
+            if (id != FirstId)
+            {
+                return other.Id == id ? other : null;
+            }
+
+            if (firstFailure == "lookup")
+            {
+                throw new NpgsqlException(AccountFixture.LookupDiagnostic);
+            }
+
+            return new ApplicationUser
+            {
+                Id = firstFailure == "id-mismatch" ? "offline-unowned-id" : FirstId,
+                NormalizedUserName = firstFailure == "alias-mismatch" ? "UNOWNED_ALIAS" : FirstAlias,
+            };
+        }
+
+        public Task<IdentityResult> Delete(ApplicationUser user)
+        {
+            Deletes.Add(user.Id);
+            if (user.Id == FirstId && firstFailure == "delete-exception")
+            {
+                throw new NpgsqlException("Simulated PostgreSQL deletion error.");
+            }
+
+            return Task.FromResult(user.Id == FirstId && firstFailure == "delete-result"
+                ? IdentityResult.Failed(new IdentityErrorDescriber().ConcurrencyFailure())
+                : IdentityResult.Success);
+        }
     }
 
     private enum UpdateFailure
@@ -963,6 +1194,11 @@ public sealed class AccountRequestOfflineTests
 
         public override Task<ApplicationUser?> FindByIdAsync(string userId, CancellationToken cancellationToken = default)
         {
+            if (account?.SignupCleanup is { } cleanup)
+            {
+                return Task.FromResult(cleanup.Find(userId, account.User, this));
+            }
+
             if (account?.FailIdLookup == true)
             {
                 throw new NpgsqlException(AccountFixture.LookupDiagnostic);
@@ -998,6 +1234,11 @@ public sealed class AccountRequestOfflineTests
             };
             return Task.FromResult<ApplicationUser?>(trackedUser);
         }
+
+        public override Task<IdentityResult> DeleteAsync(ApplicationUser user, CancellationToken cancellationToken = default) =>
+            account?.SignupCleanup is { } cleanup
+                ? cleanup.Delete(user)
+                : throw new InvalidOperationException("Unexpected delete in an offline account test.");
 
         public override Task<IList<Claim>> GetClaimsAsync(ApplicationUser user, CancellationToken cancellationToken = default)
         {
