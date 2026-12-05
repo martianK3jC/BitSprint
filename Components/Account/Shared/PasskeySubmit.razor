@@ -3,6 +3,10 @@
     operation="@Operation"
     name="@Name"
     email-name="@EmailName">
+    @if (Operation == PasskeyOperation.Request)
+    {
+        <span role="status"></span>
+    }
 </passkey-submit>
 
 @code {

@@ -10,9 +10,7 @@ async function fetchWithErrorHandling(url, options = {}) {
         ...options
     });
     if (!response.ok) {
-        const text = await response.text();
-        console.error(text);
-        throw new Error(`The server responded with status ${response.status}.`);
+        throw new Error('Could not start the passkey request. Please try again.');
     }
     return response;
 }
@@ -27,15 +25,7 @@ async function createCredential(signal) {
     return await navigator.credentials.create({ publicKey: options, signal });
 }
 
-async function requestCredential(email, mediation, signal) {
-    const optionsResponse = await fetchWithErrorHandling(`/Account/PasskeyRequestOptions?username=${email}`, {
-        method: 'POST',
-        signal,
-    });
-    const optionsJson = await optionsResponse.json();
-    const options = PublicKeyCredential.parseRequestOptionsFromJSON(optionsJson);
-    return await navigator.credentials.get({ publicKey: options, mediation, signal });
-}
+const maxCredentialDescriptors = 64;
 
 customElements.define('passkey-submit', class extends HTMLElement {
     static formAssociated = true;
@@ -62,7 +52,48 @@ customElements.define('passkey-submit', class extends HTMLElement {
         this.abortController?.abort();
     }
 
-    async obtainCredential(useConditionalMediation, signal) {
+    getEmail() {
+        return this.attrs.operation === 'Request'
+            ? new FormData(this.internals.form).get(this.attrs.emailName) ?? ''
+            : '';
+    }
+
+    async requestCredential(email, mediation, signal) {
+        const optionsResponse = await fetchWithErrorHandling('/Account/PasskeyRequestOptions', {
+            method: 'POST',
+            body: new URLSearchParams({ email }),
+            signal,
+        });
+        const options = PublicKeyCredential.parseRequestOptionsFromJSON(await optionsResponse.json());
+        const credentials = options.allowCredentials;
+        if (!credentials || credentials.length <= maxCredentialDescriptors) {
+            return await navigator.credentials.get({ publicKey: options, mediation, signal });
+        }
+
+        // Let the user start each browser prompt. Conditional autofill cannot
+        // use non-discoverable credentials and would only see one batch.
+        if (mediation === 'conditional') {
+            return null;
+        }
+
+        const batch = this.retryBatch?.email === email ? this.retryBatch.index : 0;
+        const batchCount = Math.ceil(credentials.length / maxCredentialDescriptors);
+        const start = (batch % batchCount) * maxCredentialDescriptors;
+        options.allowCredentials = credentials.slice(start, start + maxCredentialDescriptors);
+
+        try {
+            return await navigator.credentials.get({ publicKey: options, signal });
+        } catch (error) {
+            if (!signal.aborted && email === this.getEmail() && error.name === 'NotAllowedError') {
+                this.retryBatch = { email, index: batch + 1 };
+                this.querySelector('[role="status"]').textContent = 'Try again to check your other passkeys.';
+                return null;
+            }
+            throw error;
+        }
+    }
+
+    async obtainCredential(email, useConditionalMediation, signal) {
         if (!browserSupportsPasskeys) {
             throw new Error('Some passkey features are missing. Please update your browser.');
         }
@@ -70,9 +101,8 @@ customElements.define('passkey-submit', class extends HTMLElement {
         if (this.attrs.operation === 'Create') {
             return await createCredential(signal);
         } else if (this.attrs.operation === 'Request') {
-            const email = new FormData(this.internals.form).get(this.attrs.emailName);
             const mediation = useConditionalMediation ? 'conditional' : undefined;
-            return await requestCredential(email, mediation, signal);
+            return await this.requestCredential(email, mediation, signal);
         } else {
             throw new Error(`Unknown passkey operation '${this.attrs.operation}'.`);
         }
@@ -83,8 +113,15 @@ customElements.define('passkey-submit', class extends HTMLElement {
         this.abortController = new AbortController();
         const signal = this.abortController.signal;
         const formData = new FormData();
+        const email = this.getEmail();
+        if (!useConditionalMediation && this.attrs.operation === 'Request') {
+            this.querySelector('[role="status"]').textContent = '';
+        }
         try {
-            const credential = await this.obtainCredential(useConditionalMediation, signal);
+            const credential = await this.obtainCredential(email, useConditionalMediation, signal);
+            if (credential === null) {
+                return;
+            }
             const credentialJson = JSON.stringify(credential);
             formData.append(`${this.attrs.name}.CredentialJson`, credentialJson);
         } catch (error) {
@@ -92,16 +129,16 @@ customElements.define('passkey-submit', class extends HTMLElement {
                 // The user explicitly canceled the operation - return without error.
                 return;
             }
-            console.error(error);
             if (useConditionalMediation) {
-                // An error occurred during conditional mediation, which is not user-initiated.
-                // We log the error in the console but do not relay it to the user.
                 return;
             }
             const errorMessage = error.name === 'NotAllowedError'
                 ? 'No passkey was provided by the authenticator.'
                 : error.message;
             formData.append(`${this.attrs.name}.Error`, errorMessage);
+        }
+        if (signal.aborted || email !== this.getEmail()) {
+            return;
         }
         this.internals.setFormValue(formData);
         this.internals.form.submit();

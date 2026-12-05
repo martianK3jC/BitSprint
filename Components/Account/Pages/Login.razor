@@ -3,6 +3,8 @@
 @using System.ComponentModel.DataAnnotations
 @using Microsoft.AspNetCore.Authentication
 @using Microsoft.AspNetCore.Identity
+@using Microsoft.EntityFrameworkCore
+@using Npgsql
 @using BitSprint.Data
 
 @inject UserManager<ApplicationUser> UserManager
@@ -68,16 +70,10 @@
             </EditForm>
         </section>
     </div>
-    <div class="col-lg-4 col-lg-offset-2">
-        <section>
-            <h3>Use another service to log in.</h3>
-            <hr />
-            <ExternalLoginPicker />
-        </section>
-    </div>
 </div>
 
 @code {
+    private const string InvalidLoginMessage = "Error: Invalid login attempt.";
     private string? errorMessage;
     private EditContext editContext = default!;
 
@@ -112,27 +108,36 @@
     {
         if (!string.IsNullOrEmpty(Input.Passkey?.Error))
         {
-            errorMessage = $"Error: {Input.Passkey.Error}";
+            errorMessage = InvalidLoginMessage;
             return;
         }
 
         SignInResult result;
-        if (!string.IsNullOrEmpty(Input.Passkey?.CredentialJson))
+        try
         {
-            // When performing passkey sign-in, don't perform form validation.
-            result = await SignInManager.PasskeySignInAsync(Input.Passkey.CredentialJson);
-        }
-        else
-        {
-            // If doing a password sign-in, validate the form.
-            if (!await editContext.ValidateAsync())
+            if (!string.IsNullOrEmpty(Input.Passkey?.CredentialJson))
             {
-                return;
+                // Identity verifies the assertion against the account and challenge
+                // saved by the options endpoint.
+                result = await SignInManager.PasskeySignInAsync(Input.Passkey.CredentialJson);
             }
+            else
+            {
+                if (!await editContext.ValidateAsync())
+                {
+                    return;
+                }
 
-            // This doesn't count login failures towards account lockout
-            // To enable password failures to trigger account lockout, set lockoutOnFailure: true
-            result = await SignInManager.PasswordSignInAsync(Input.Email, Input.Password, Input.RememberMe, lockoutOnFailure: false);
+                var user = await UserManager.FindByEmailAsync(Input.Email);
+                result = user is null
+                    ? SignInResult.Failed
+                    : await SignInManager.PasswordSignInAsync(user, Input.Password, Input.RememberMe, lockoutOnFailure: false);
+            }
+        }
+        catch (Exception exception) when (exception is NpgsqlException or DbUpdateException)
+        {
+            errorMessage = "Could not sign in right now. Please try again later.";
+            return;
         }
 
         if (result.Succeeded)
@@ -153,7 +158,7 @@
         }
         else
         {
-            errorMessage = "Error: Invalid login attempt.";
+            errorMessage = InvalidLoginMessage;
         }
     }
 
@@ -161,6 +166,7 @@
     {
         [Required]
         [EmailAddress]
+        [StringLength(256)]
         [Display(Name = "Email")]
         public string Email { get; set; } = "";
 

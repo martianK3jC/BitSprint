@@ -33,6 +33,7 @@ builder.Services.AddDbContext<PostgresIdentityDbContext>((services, options) => 
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
     {
         options.SignIn.RequireConfirmedAccount = true;
+        options.User.RequireUniqueEmail = true;
         options.Stores.SchemaVersion = IdentitySchemaVersions.Version3;
     })
     .AddEntityFrameworkStores<PostgresIdentityDbContext>()
@@ -42,6 +43,7 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
 builder.Services.AddSingleton<IEmailSender<ApplicationUser>, MailpitEmailSender>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ConfirmationSendCooldown>();
+builder.Services.AddScoped<AccountRegistration>();
 
 var app = builder.Build();
 // Validate configuration before serving requests. Creating the data source opens no connections.

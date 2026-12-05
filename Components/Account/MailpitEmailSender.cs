@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Net.Mail;
 using System.Text.Encodings.Web;
 using BitSprint.Data;
 using Microsoft.AspNetCore.Identity;
@@ -65,8 +64,7 @@ internal sealed class MailpitEmailSender : IEmailSender<ApplicationUser>, IDispo
     private async Task SendAsync(string email, string subject, string html)
     {
         if (client is null || sendEndpoint is null
-            || !MailAddress.TryCreate(email, out var recipient)
-            || !string.Equals(recipient.Address, email, StringComparison.Ordinal)
+            || !AccountEmailAddress.TryParseBareMailbox(email, out var recipient)
             || !string.Equals(recipient.Host, "example.invalid", StringComparison.OrdinalIgnoreCase))
         {
             throw DeliveryFailed();

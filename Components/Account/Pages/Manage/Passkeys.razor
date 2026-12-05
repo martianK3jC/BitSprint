@@ -49,7 +49,7 @@ else
 }
 
 <form @formname="add-passkey" @onsubmit="AddPasskey" method="post">
-    @if (currentPasskeys is { Count: >= MaxPasskeyCount })
+    @if (currentPasskeys is { Count: >= PasskeyRequestPrivacy.MaxPasskeysPerAccount })
     {
         <p class="text-danger">You have reached the maximum number of allowed passkeys. Please delete one before adding a new one.</p>
     }
@@ -61,8 +61,6 @@ else
 </form>
 
 @code {
-    private const int MaxPasskeyCount = 100;
-
     private string? message;
     private ApplicationUser? user;
     private IList<UserPasskeyInfo>? currentPasskeys;
@@ -119,7 +117,7 @@ else
             return;
         }
 
-        if (currentPasskeys!.Count >= MaxPasskeyCount)
+        if (currentPasskeys!.Count >= PasskeyRequestPrivacy.MaxPasskeysPerAccount)
         {
             IdentityStatusMessage = "Error: You have reached the maximum number of allowed passkeys.";
             RedirectManager.RedirectToCurrentPage();
