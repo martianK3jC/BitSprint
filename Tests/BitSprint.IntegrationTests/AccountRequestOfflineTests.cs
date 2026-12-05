@@ -1,11 +1,15 @@
 using System.Buffers.Text;
+using System.Collections.Concurrent;
 using System.Net;
+using System.Reflection;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using BitSprint.Components.Account;
 using BitSprint.Data;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Server;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -16,6 +20,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using Npgsql;
@@ -1130,6 +1135,207 @@ public sealed class AccountRequestOfflineTests
     }
 
     [Theory]
+    [InlineData("valid", true)]
+    [InlineData("stamp-mismatch", false)]
+    [InlineData("missing-user", false)]
+    [InlineData("npgsql-outage", false)]
+    [InlineData("db-update-outage", false)]
+    public async Task RevalidatingProviderEnforcesSecurityStampAndFailsClosedOnStorageErrors(string scenario, bool expectedValid)
+    {
+        var fixture = new AccountFixture
+        {
+            FailIdLookup = scenario == "npgsql-outage",
+            FailIdLookupWithDbUpdate = scenario == "db-update-outage",
+        };
+        var logCapture = new CapturingLoggerProvider();
+        await using var app = new OfflineApp(account: fixture, loggerProvider: logCapture);
+        await using var scope = app.Services.CreateAsyncScope();
+
+        var provider = scope.ServiceProvider.GetRequiredService<AuthenticationStateProvider>();
+        Assert.Equal("IdentityRevalidatingAuthenticationStateProvider", provider.GetType().Name);
+
+        var options = scope.ServiceProvider.GetRequiredService<IOptions<IdentityOptions>>().Value;
+        var userId = scenario == "missing-user" ? "unknown-user-id" : fixture.User.Id;
+        var stamp = scenario == "stamp-mismatch" ? "rotated-stale-stamp" : fixture.User.SecurityStamp!;
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim(options.ClaimsIdentity.UserIdClaimType, userId),
+            new Claim(options.ClaimsIdentity.UserNameClaimType, fixture.User.UserName!),
+            new Claim(options.ClaimsIdentity.SecurityStampClaimType, stamp),
+        ], IdentityConstants.ApplicationScheme));
+
+        var validateMethod = typeof(RevalidatingServerAuthenticationStateProvider)
+            .GetMethod("ValidateAuthenticationStateAsync", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(validateMethod);
+
+        var task = (Task<bool>)validateMethod!.Invoke(provider, [new AuthenticationState(principal), CancellationToken.None])!;
+        var isValid = await task;
+
+        Assert.Equal(expectedValid, isValid);
+        if (scenario is "npgsql-outage" or "db-update-outage")
+        {
+            Assert.NotEmpty(logCapture.Messages);
+            Assert.All(logCapture.Messages, msg =>
+            {
+                Assert.DoesNotContain(AccountFixture.LookupDiagnostic, msg, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("Simulated", msg, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("offline.invalid", msg, StringComparison.OrdinalIgnoreCase);
+            });
+        }
+    }
+
+    [Fact]
+    public async Task PasskeyCreationOptionsRequiresAuthenticatedSession()
+    {
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        using var response = await PostAsync(client, "/Account/PasskeyCreationOptions", new());
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Contains("/Account/Login", response.Headers.Location?.ToString() ?? "", StringComparison.OrdinalIgnoreCase);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("Unable to load user", body, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task AuthPostEndpointsRejectCrossSiteRequestsAndScopeLogoutAndProfileToCurrentSubject()
+    {
+        var fixture = new AccountFixture();
+        fixture.User.EmailConfirmed = true;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        using var login = await PostAsync(client, "/Account/Login", new()
+        {
+            ["_handler"] = "login", ["Input.Email"] = fixture.User.Email!, ["Input.Password"] = AccountFixture.Password,
+        });
+        Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+
+        // Cross-site POSTs to protected endpoints must be rejected and leave the session intact.
+        foreach (var (path, form) in new (string, Dictionary<string, string>)[]
+        {
+            ("/Account/Logout", new() { ["returnUrl"] = "" }),
+            ("/Account/Manage", new() { ["_handler"] = "profile", ["Input.PhoneNumber"] = "555-0199" }),
+            ("/Account/Manage/DownloadPersonalData", new()),
+            ("/Account/PasskeyCreationOptions", new()),
+        })
+        {
+            using var crossSite = new HttpRequestMessage(HttpMethod.Post, path) { Content = new FormUrlEncodedContent(form) };
+            crossSite.Headers.Add("Origin", "https://evil.example");
+            crossSite.Headers.Add("Sec-Fetch-Site", "cross-site");
+            using var rejected = await client.SendAsync(crossSite);
+            Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        }
+
+        // Session is still active after rejected cross-site attempts.
+        using var stillSignedIn = await client.GetAsync("/auth");
+        Assert.Equal(HttpStatusCode.OK, stillSignedIn.StatusCode);
+
+        // Caller-supplied identifiers cannot redirect profile updates away from the authenticated subject.
+        using var profileUpdate = await PostAsync(client, "/Account/Manage?userId=other-account-id", new()
+        {
+            ["_handler"] = "profile",
+            ["userId"] = "other-account-id",
+            ["Input.UserId"] = "other-account-id",
+            ["Input.PhoneNumber"] = "555-0142",
+        });
+        Assert.Equal(HttpStatusCode.Redirect, profileUpdate.StatusCode);
+        Assert.Equal("555-0142", fixture.User.PhoneNumber);
+        Assert.Equal(1, fixture.Updates);
+
+        // Same-origin Logout with non-local returnUrl must not throw 500 or redirect off-site, and must end the session.
+        using var logout = await PostAsync(client, "/Account/Logout", new() { ["returnUrl"] = "//evil.example/steal" });
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Equal("/", logout.Headers.Location?.ToString());
+
+        using var afterLogout = await client.GetAsync("/auth");
+        Assert.Equal(HttpStatusCode.Redirect, afterLogout.StatusCode);
+        Assert.Contains("/Account/Login", afterLogout.Headers.Location?.ToString() ?? "", StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("/Account/PasskeyCreationOptions", "npgsql-outage")]
+    [InlineData("/Account/PasskeyCreationOptions", "db-update-outage")]
+    [InlineData("/Account/PasskeyCreationOptions", "missing-user")]
+    [InlineData("/Account/Manage/DownloadPersonalData", "npgsql-outage")]
+    [InlineData("/Account/Manage/DownloadPersonalData", "db-update-outage")]
+    [InlineData("/Account/Manage/DownloadPersonalData", "missing-user")]
+    public async Task ScopedAccountEndpointsReturn503OnStorageOutageAndSanitized404WhenUserMissing(string path, string scenario)
+    {
+        var fixture = new AccountFixture();
+        fixture.User.EmailConfirmed = true;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        using var login = await PostAsync(client, "/Account/Login", new()
+        {
+            ["_handler"] = "login", ["Input.Email"] = fixture.User.Email!, ["Input.Password"] = AccountFixture.Password,
+        });
+        Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+
+        fixture.FailIdLookup = scenario == "npgsql-outage";
+        fixture.FailIdLookupWithDbUpdate = scenario == "db-update-outage";
+        fixture.HideUserOnIdLookup = scenario == "missing-user";
+
+        using var response = await PostAsync(client, path, new());
+        var body = await response.Content.ReadAsStringAsync();
+
+        if (scenario == "missing-user")
+        {
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.DoesNotContain("Unable to load user", body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(fixture.User.Id, body, StringComparison.OrdinalIgnoreCase);
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.DoesNotContain(AccountFixture.LookupDiagnostic, body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Simulated", body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Npgsql", body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("offline.invalid", body, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Theory]
+    [InlineData("counter", "/counter")]
+    [InlineData("auth", "/auth")]
+    [InlineData("", "/")]
+    [InlineData(null, "/")]
+    [InlineData("//evil.example/steal", "/")]
+    [InlineData("/auth", "/")]
+    [InlineData("\\evil", "/")]
+    [InlineData("https://evil.example", "/")]
+    [InlineData("bad\r\nheader", "/")]
+    [InlineData("café", "/")]
+    [InlineData("  /evil", "/")]
+    public async Task LogoutSanitizesReturnUrlAndPreservesValidRelativePaths(string? returnUrl, string expectedLocation)
+    {
+        var fixture = new AccountFixture();
+        fixture.User.EmailConfirmed = true;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        using var login = await PostAsync(client, "/Account/Login", new()
+        {
+            ["_handler"] = "login", ["Input.Email"] = fixture.User.Email!, ["Input.Password"] = AccountFixture.Password,
+        });
+        Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+
+        var form = returnUrl is null
+            ? new Dictionary<string, string>()
+            : new Dictionary<string, string> { ["returnUrl"] = returnUrl };
+        using var logout = await PostAsync(client, "/Account/Logout", form);
+
+        Assert.Equal(HttpStatusCode.Redirect, logout.StatusCode);
+        Assert.Equal(expectedLocation, logout.Headers.Location?.ToString());
+    }
+
+    [Theory]
     [InlineData("not-an-email", true, 0)]
     [InlineData("STUDENT@EXAMPLE.INVALID", true, 0)]
     [InlineData("KNOWN@EXAMPLE.INVALID", true, 0)]
@@ -1487,11 +1693,19 @@ public sealed class AccountRequestOfflineTests
         return await client.SendAsync(request);
     }
 
-    private sealed class OfflineApp(OfflineEmailSender? sender = null, AccountFixture? account = null, TestClock? clock = null) : WebApplicationFactory<Program>
+    private sealed class OfflineApp(
+        OfflineEmailSender? sender = null,
+        AccountFixture? account = null,
+        TestClock? clock = null,
+        ILoggerProvider? loggerProvider = null) : WebApplicationFactory<Program>
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment(Environments.Production);
+            if (loggerProvider is not null)
+            {
+                builder.ConfigureLogging(logging => logging.AddProvider(loggerProvider));
+            }
             builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:BitSprintPostgres"] =
@@ -1516,6 +1730,25 @@ public sealed class AccountRequestOfflineTests
         }
     }
 
+    private sealed class CapturingLoggerProvider : ILoggerProvider
+    {
+        public ConcurrentQueue<string> Messages { get; } = new();
+        public ILogger CreateLogger(string categoryName) => new CapturingLogger(categoryName, Messages);
+        public void Dispose() { }
+
+        private sealed class CapturingLogger(string category, ConcurrentQueue<string> messages) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+                Func<TState, Exception?, string> formatter)
+            {
+                if (!IsEnabled(logLevel)) return;
+                messages.Enqueue($"{category}: {formatter(state, exception)} {exception?.Message}");
+            }
+        }
+    }
+
     private sealed class AccountFixture
     {
         public const string Password = "Offline.Test-Password2";
@@ -1532,6 +1765,8 @@ public sealed class AccountRequestOfflineTests
         public ApplicationUser? CreatedUser { get; set; }
         public bool FailLookup { get; init; }
         public bool FailIdLookup { get; set; }
+        public bool FailIdLookupWithDbUpdate { get; set; }
+        public bool HideUserOnIdLookup { get; set; }
         public UpdateFailure UpdateFailure { get; init; }
         public int Updates { get; set; }
         public string? EmailChangeOutcome { get; init; }
@@ -1623,6 +1858,16 @@ public sealed class AccountRequestOfflineTests
             if (account?.FailIdLookup == true)
             {
                 throw new NpgsqlException(AccountFixture.LookupDiagnostic);
+            }
+
+            if (account?.FailIdLookupWithDbUpdate == true)
+            {
+                throw new Microsoft.EntityFrameworkCore.DbUpdateException(AccountFixture.LookupDiagnostic);
+            }
+
+            if (account?.HideUserOnIdLookup == true)
+            {
+                return Task.FromResult<ApplicationUser?>(null);
             }
 
             var user = account?.User;

@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Http.Extensions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Primitives;
 using Npgsql;
 using BitSprint.Components.Account;
@@ -44,13 +45,28 @@ internal static class IdentityComponentsEndpointRouteBuilderExtensions
             return TypedResults.Challenge(properties, [provider]);
         });
 
-        accountGroup.MapPost("/Logout", async (
-            ClaimsPrincipal user,
-            [FromServices] SignInManager<ApplicationUser> signInManager,
-            [FromForm] string returnUrl) =>
+        accountGroup.MapPost("/Logout", [RequireAntiforgeryToken] async (
+            HttpContext context,
+            [FromServices] SignInManager<ApplicationUser> signInManager) =>
         {
+            var antiforgeryValidationFeature = context.Features.Get<IAntiforgeryValidationFeature>();
+            if (antiforgeryValidationFeature is not { IsValid: true })
+            {
+                return Results.BadRequest();
+            }
+
+            string? returnUrl = null;
+            if (context.Request.HasFormContentType)
+            {
+                var form = await context.Request.ReadFormAsync(context.RequestAborted);
+                if (form.TryGetValue("returnUrl", out var values) && values.Count == 1)
+                {
+                    returnUrl = values.ToString();
+                }
+            }
+
             await signInManager.SignOutAsync();
-            return TypedResults.LocalRedirect($"~/{returnUrl}");
+            return TypedResults.LocalRedirect(BuildLocalLogoutRedirect(returnUrl));
         });
 
         accountGroup.MapPost("/PasskeyCreationOptions", [RequireAntiforgeryToken] async (
@@ -61,25 +77,32 @@ internal static class IdentityComponentsEndpointRouteBuilderExtensions
             var antiforgeryValidationFeature = context.Features.Get<IAntiforgeryValidationFeature>();
             if (antiforgeryValidationFeature is not { IsValid: true })
             {
-                return Results.BadRequest(antiforgeryValidationFeature?.Error?.Message ?? "Antiforgery validation failed.");
+                return Results.BadRequest();
             }
 
-            var user = await userManager.GetUserAsync(context.User);
-            if (user is null)
+            try
             {
-                return Results.NotFound($"Unable to load user with ID '{userManager.GetUserId(context.User)}'.");
-            }
+                var user = await userManager.GetUserAsync(context.User);
+                if (user is null)
+                {
+                    return Results.NotFound();
+                }
 
-            var userId = await userManager.GetUserIdAsync(user);
-            var userName = await userManager.GetUserNameAsync(user) ?? "User";
-            var optionsJson = await signInManager.MakePasskeyCreationOptionsAsync(new()
+                var userId = await userManager.GetUserIdAsync(user);
+                var userName = await userManager.GetUserNameAsync(user) ?? "User";
+                var optionsJson = await signInManager.MakePasskeyCreationOptionsAsync(new()
+                {
+                    Id = userId,
+                    Name = userName,
+                    DisplayName = userName
+                });
+                return TypedResults.Content(optionsJson, contentType: "application/json");
+            }
+            catch (Exception exception) when (exception is NpgsqlException or DbUpdateException)
             {
-                Id = userId,
-                Name = userName,
-                DisplayName = userName
-            });
-            return TypedResults.Content(optionsJson, contentType: "application/json");
-        });
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+        }).RequireAuthorization();
 
         accountGroup.MapPost("/PasskeyRequestOptions", [RequireAntiforgeryToken] async (
             HttpContext context,
@@ -156,40 +179,62 @@ internal static class IdentityComponentsEndpointRouteBuilderExtensions
             var antiforgeryValidationFeature = context.Features.Get<IAntiforgeryValidationFeature>();
             if (antiforgeryValidationFeature is not { IsValid: true })
             {
-                return Results.BadRequest(antiforgeryValidationFeature?.Error?.Message ?? "Antiforgery validation failed.");
+                return Results.BadRequest();
             }
 
-            var user = await userManager.GetUserAsync(context.User);
-            if (user is null)
+            try
             {
-                return Results.NotFound($"Unable to load user with ID '{userManager.GetUserId(context.User)}'.");
+                var user = await userManager.GetUserAsync(context.User);
+                if (user is null)
+                {
+                    return Results.NotFound();
+                }
+
+                var userId = await userManager.GetUserIdAsync(user);
+                downloadLogger.LogInformation("User with ID '{UserId}' asked for their personal data.", userId);
+
+                // Only include personal data for download
+                var personalData = new Dictionary<string, string>();
+                var personalDataProps = typeof(ApplicationUser).GetProperties().Where(
+                    prop => Attribute.IsDefined(prop, typeof(PersonalDataAttribute)));
+                foreach (var p in personalDataProps)
+                {
+                    personalData.Add(p.Name, p.GetValue(user)?.ToString() ?? "null");
+                }
+
+                var logins = await userManager.GetLoginsAsync(user);
+                foreach (var l in logins)
+                {
+                    personalData.Add($"{l.LoginProvider} external login provider key", l.ProviderKey);
+                }
+
+                personalData.Add("Authenticator Key", (await userManager.GetAuthenticatorKeyAsync(user))!);
+                var fileBytes = JsonSerializer.SerializeToUtf8Bytes(personalData);
+
+                context.Response.Headers.TryAdd("Content-Disposition", "attachment; filename=PersonalData.json");
+                return TypedResults.File(fileBytes, contentType: "application/json", fileDownloadName: "PersonalData.json");
             }
-
-            var userId = await userManager.GetUserIdAsync(user);
-            downloadLogger.LogInformation("User with ID '{UserId}' asked for their personal data.", userId);
-
-            // Only include personal data for download
-            var personalData = new Dictionary<string, string>();
-            var personalDataProps = typeof(ApplicationUser).GetProperties().Where(
-                prop => Attribute.IsDefined(prop, typeof(PersonalDataAttribute)));
-            foreach (var p in personalDataProps)
+            catch (Exception exception) when (exception is NpgsqlException or DbUpdateException)
             {
-                personalData.Add(p.Name, p.GetValue(user)?.ToString() ?? "null");
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
-
-            var logins = await userManager.GetLoginsAsync(user);
-            foreach (var l in logins)
-            {
-                personalData.Add($"{l.LoginProvider} external login provider key", l.ProviderKey);
-            }
-
-            personalData.Add("Authenticator Key", (await userManager.GetAuthenticatorKeyAsync(user))!);
-            var fileBytes = JsonSerializer.SerializeToUtf8Bytes(personalData);
-
-            context.Response.Headers.TryAdd("Content-Disposition", "attachment; filename=PersonalData.json");
-            return TypedResults.File(fileBytes, contentType: "application/json", fileDownloadName: "PersonalData.json");
         });
 
         return accountGroup;
+    }
+
+    private static string BuildLocalLogoutRedirect(string? returnUrl)
+    {
+        if (string.IsNullOrWhiteSpace(returnUrl)
+            || returnUrl.StartsWith('/')
+            || returnUrl.StartsWith('~')
+            || returnUrl.Contains('\\')
+            || returnUrl.Contains("://", StringComparison.Ordinal)
+            || returnUrl.Any(c => c <= 0x20 || c >= 0x7F))
+        {
+            return "~/";
+        }
+
+        return $"~/{returnUrl}";
     }
 }
