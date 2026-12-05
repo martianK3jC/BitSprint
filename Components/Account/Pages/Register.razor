@@ -65,6 +65,9 @@
 @code {
     private string? Message { get; set; }
 
+    [SupplyParameterFromTempData(Name = RegisterConfirmation.LinkSentMessageKey)]
+    private string? LinkSentMessage { get; set; }
+
     [SupplyParameterFromForm]
     private InputModel Input { get; set; } = default!;
 
@@ -74,6 +77,7 @@
     protected override void OnInitialized()
     {
         Input ??= new();
+        LinkSentMessage = null;
     }
 
     private async Task RegisterUser()
@@ -87,7 +91,7 @@
 
         if (!ConfirmationCooldown.TryBeginAttempt(user))
         {
-            Message = "Your account was saved. Use resend email confirmation if you still need a link.";
+            Message = "If you still need a confirmation link, use Resend email confirmation.";
             return;
         }
 
@@ -105,10 +109,11 @@
         catch (InvalidOperationException)
         {
             Logger.LogWarning("Could not send the registration confirmation email.");
-            Message = "Your account was saved, but we could not send the confirmation email. Use resend email confirmation to try again.";
+            Message = "Error: We couldn't send a confirmation link. Use Resend email confirmation to try again.";
             return;
         }
 
+        LinkSentMessage = "Confirmation link sent. Check your email to finish signing up.";
         RedirectManager.RedirectTo("Account/RegisterConfirmation");
     }
 

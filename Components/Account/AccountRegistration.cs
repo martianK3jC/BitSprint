@@ -12,7 +12,7 @@ internal sealed class AccountRegistration(
     private const string ConflictMessage =
         "Could not register with those details. If you already registered, you can resend your confirmation email.";
     private const string RetryMessage =
-        "Could not confirm whether your account was saved. Try again later or resend your confirmation email.";
+        "Error: We couldn't confirm that registration went through. Try again later or use Resend email confirmation.";
 
     public async Task<(ApplicationUser? User, string? Message)> CreateAsync(
         string email, string userName, string password)

@@ -2,7 +2,22 @@
 
 <PageTitle>Register confirmation</PageTitle>
 
-<h1>Check your email</h1>
+<h1>Email confirmation</h1>
 
-<p>Open the confirmation link in your email to finish creating your account.</p>
+<StatusMessage Message="@message" />
 <p><a href="Account/ResendEmailConfirmation">Resend email confirmation</a></p>
+
+@code {
+    internal const string LinkSentMessageKey = "Identity.RegistrationLinkSent";
+
+    private string? message;
+
+    [SupplyParameterFromTempData(Name = LinkSentMessageKey)]
+    private string? LinkSentMessage { get; set; }
+
+    protected override void OnInitialized()
+    {
+        message = LinkSentMessage;
+        LinkSentMessage = null;
+    }
+}

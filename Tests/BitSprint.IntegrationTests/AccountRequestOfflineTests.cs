@@ -136,6 +136,56 @@ public sealed class AccountRequestOfflineTests
     }
 
     [Theory]
+    [InlineData(true, false, "Confirmation link sent. Check your email to finish signing up.")]
+    [InlineData(false, false, "We couldn't send a confirmation link. Use Resend email confirmation to try again.")]
+    [InlineData(true, true, "If you still need a confirmation link, use Resend email confirmation.")]
+    public async Task SignupFeedbackReflectsTheSendOutcome(bool sendSucceeds, bool cooldownActive, string expected)
+    {
+        const string address = "student@example.invalid";
+        const string confirmationPath = "/Account/RegisterConfirmation";
+        const string sentNotice = "Confirmation link sent.";
+        var sender = new OfflineEmailSender(sendSucceeds);
+        await using var app = new OfflineApp(sender);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+        if (cooldownActive)
+        {
+            var cooldown = app.Services.GetRequiredService<ConfirmationSendCooldown>();
+            Assert.True(cooldown.TryBeginAttempt(new ApplicationUser { Email = address, NormalizedEmail = address.ToUpperInvariant() }));
+        }
+
+        using var response = await PostAsync(client, "/Account/Register", new()
+        {
+            ["_handler"] = "register",
+            ["Input.Email"] = address,
+            ["Input.UserName"] = "Student_1",
+            ["Input.Password"] = "Offline.Test-Password2",
+            ["Input.ConfirmPassword"] = "Offline.Test-Password2",
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(cooldownActive ? 0 : 1, sender.Attempts);
+        var body = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains(expected, body);
+        Assert.DoesNotContain("Your account was saved", body);
+
+        if (sendSucceeds && !cooldownActive)
+        {
+            Assert.Contains("class=\"alert alert-success\" role=\"alert\"", body);
+            Assert.Equal(confirmationPath, response.RequestMessage!.RequestUri!.AbsolutePath);
+            Assert.DoesNotContain(sentNotice, await client.GetStringAsync(confirmationPath));
+        }
+        else
+        {
+            Assert.DoesNotContain(sentNotice, body);
+            Assert.Contains("Account/ResendEmailConfirmation", body);
+            if (!sendSucceeds)
+            {
+                Assert.Contains("class=\"alert alert-danger\" role=\"alert\"", body);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("Display Name <student@example.invalid>")]
     [InlineData("student@example.invalid ")]
     [InlineData("student.@example.invalid")]
