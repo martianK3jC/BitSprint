@@ -34,12 +34,15 @@
                     </label>
                     <ValidationMessage For="() => Input.Email" class="text-danger" />
                 </div>
+                @* The named field posts to Input without rendering a submitted password in the response. *@
                 <div class="form-floating mb-3">
-                <InputText type="password" @bind-Value="Input.Password" id="Input.Password" class="form-control" autocomplete="current-password" aria-required="true" placeholder="password" />
-                <label for="Input.Password" class="form-label">
-                    <DisplayName For="() => Input.Password" />
-                </label>
-                <ValidationMessage For="() => Input.Password" class="text-danger" />
+                    <input type="password" name="Input.Password" id="Input.Password"
+                           class="form-control @editContext.FieldCssClass(() => Input.Password)" autocomplete="current-password"
+                           aria-required="true" aria-invalid="@(!editContext.IsValid(() => Input.Password) ? "true" : null)" placeholder="password" />
+                    <label for="Input.Password" class="form-label">
+                        <DisplayName For="() => Input.Password" />
+                    </label>
+                    <ValidationMessage For="() => Input.Password" class="text-danger" />
                 </div>
                 <div class="checkbox mb-3">
                     <label class="form-label">

@@ -356,12 +356,13 @@ public sealed class AccountPersistenceTests : IAsyncLifetime
             && cookies.Any(value => SetCookieHeaderValue.Parse(value).Name.Value == cookieName);
     }
 
-    private static void AssertSanitizedHtml(string html)
+    private void AssertSanitizedHtml(string html)
     {
         Assert.DoesNotContain("storage-unavailable.invalid", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Npgsql", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Postgres", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ConnectionStrings", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(password, WebUtility.HtmlDecode(html), StringComparison.Ordinal);
     }
 
     private static string ExtractStatusAlert(string html)

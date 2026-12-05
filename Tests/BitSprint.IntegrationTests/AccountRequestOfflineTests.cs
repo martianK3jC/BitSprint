@@ -958,6 +958,178 @@ public sealed class AccountRequestOfflineTests
     }
 
     [Theory]
+    [InlineData("mismatch")]
+    [InlineData("storage-outage")]
+    public async Task RegisterFailureDoesNotReflectSubmittedPasswords(string scenario)
+    {
+        const string password = "Reg.Secret-Password1!";
+        const string confirmation = "Reg.Different-Password2!";
+        var fixture = new AccountFixture { FailLookup = scenario == "storage-outage" };
+        var sender = new OfflineEmailSender(true);
+        await using var app = new OfflineApp(sender, fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        using var response = await PostAsync(client, "/Account/Register", new()
+        {
+            ["_handler"] = "register",
+            ["Input.Email"] = "newstudent@example.invalid",
+            ["Input.UserName"] = "NewStudent_9",
+            ["Input.Password"] = password,
+            ["Input.ConfirmPassword"] = scenario == "mismatch" ? confirmation : password,
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains("name=\"Input.Password\"", page);
+        Assert.Contains("name=\"Input.ConfirmPassword\"", page);
+        if (scenario == "mismatch")
+        {
+            Assert.Contains("The password and confirmation password do not match.", page);
+            Assert.Contains("aria-invalid=\"true\"", page);
+        }
+        else
+        {
+            Assert.Contains("alert-danger", page);
+        }
+
+        Assert.Multiple(
+            () => Assert.False(page.Contains(password, StringComparison.Ordinal), "Register failure HTML reflected Input.Password."),
+            () => Assert.False(page.Contains(confirmation, StringComparison.Ordinal), "Register failure HTML reflected Input.ConfirmPassword."));
+    }
+
+    [Theory]
+    [InlineData("wrong-password")]
+    [InlineData("storage-outage")]
+    public async Task LoginFailureDoesNotReflectSubmittedPassword(string scenario)
+    {
+        const string submittedPassword = "Login.Secret-Password9!";
+        var fixture = new AccountFixture { FailLookup = scenario == "storage-outage" };
+        fixture.User.EmailConfirmed = true;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        using var response = await PostAsync(client, "/Account/Login", new()
+        {
+            ["_handler"] = "login",
+            ["Input.Email"] = fixture.User.Email!,
+            ["Input.Password"] = submittedPassword,
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains("name=\"Input.Password\"", page);
+        Assert.Contains(scenario == "wrong-password"
+            ? "Error: Invalid login attempt."
+            : "Error: Could not sign in right now. Please try again later.", page);
+        Assert.False(page.Contains(submittedPassword, StringComparison.Ordinal), "Login failure HTML reflected Input.Password.");
+    }
+
+    [Theory]
+    [InlineData("wrong-old-password")]
+    [InlineData("mismatch")]
+    public async Task ChangePasswordFailureDoesNotReflectSubmittedPasswords(string scenario)
+    {
+        const string oldPassword = "Old.Secret-Password1!";
+        const string newPassword = "New.Secret-Password2!";
+        const string confirmation = "Mismatch.Secret-Password3!";
+        var fixture = new AccountFixture();
+        fixture.User.EmailConfirmed = true;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        using var login = await PostAsync(client, "/Account/Login", new()
+        {
+            ["_handler"] = "login", ["Input.Email"] = fixture.User.Email!, ["Input.Password"] = AccountFixture.Password,
+        });
+        Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+
+        using var response = await PostAsync(client, "/Account/Manage/ChangePassword", new()
+        {
+            ["_handler"] = "change-password",
+            ["Input.OldPassword"] = oldPassword,
+            ["Input.NewPassword"] = newPassword,
+            ["Input.ConfirmPassword"] = scenario == "mismatch" ? confirmation : newPassword,
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains("name=\"Input.OldPassword\"", page);
+        Assert.Contains("name=\"Input.NewPassword\"", page);
+        Assert.Contains("name=\"Input.ConfirmPassword\"", page);
+        Assert.Contains(scenario == "mismatch"
+            ? "The new password and confirmation password do not match."
+            : "Incorrect password.", page);
+        Assert.Multiple(
+            () => Assert.False(page.Contains(oldPassword, StringComparison.Ordinal), "ChangePassword failure HTML reflected OldPassword."),
+            () => Assert.False(page.Contains(newPassword, StringComparison.Ordinal), "ChangePassword failure HTML reflected NewPassword."),
+            () => Assert.False(page.Contains(confirmation, StringComparison.Ordinal), "ChangePassword failure HTML reflected ConfirmPassword."));
+    }
+
+    [Fact]
+    public async Task SetPasswordFailureDoesNotReflectSubmittedPasswords()
+    {
+        const string newPassword = "Set.Secret-Password2!";
+        const string confirmation = "Set.Mismatch-Password3!";
+        var fixture = new AccountFixture();
+        fixture.User.EmailConfirmed = true;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        using var login = await PostAsync(client, "/Account/Login", new()
+        {
+            ["_handler"] = "login", ["Input.Email"] = fixture.User.Email!, ["Input.Password"] = AccountFixture.Password,
+        });
+        Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+
+        fixture.User.PasswordHash = null;
+        using var response = await PostAsync(client, "/Account/Manage/SetPassword", new()
+        {
+            ["_handler"] = "set-password",
+            ["Input.NewPassword"] = newPassword,
+            ["Input.ConfirmPassword"] = confirmation,
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains("name=\"Input.NewPassword\"", page);
+        Assert.Contains("name=\"Input.ConfirmPassword\"", page);
+        Assert.Contains("The new password and confirmation password do not match.", page);
+        Assert.Contains("aria-invalid=\"true\"", page);
+        Assert.Multiple(
+            () => Assert.False(page.Contains(newPassword, StringComparison.Ordinal), "SetPassword failure HTML reflected NewPassword."),
+            () => Assert.False(page.Contains(confirmation, StringComparison.Ordinal), "SetPassword failure HTML reflected ConfirmPassword."));
+    }
+
+    [Fact]
+    public async Task DeletePersonalDataFailureDoesNotReflectSubmittedPassword()
+    {
+        const string wrongPassword = "Delete.Secret-Password9!";
+        var fixture = new AccountFixture();
+        fixture.User.EmailConfirmed = true;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        using var login = await PostAsync(client, "/Account/Login", new()
+        {
+            ["_handler"] = "login", ["Input.Email"] = fixture.User.Email!, ["Input.Password"] = AccountFixture.Password,
+        });
+        Assert.Equal(HttpStatusCode.Redirect, login.StatusCode);
+
+        using var response = await PostAsync(client, "/Account/Manage/DeletePersonalData", new()
+        {
+            ["_handler"] = "delete-user",
+            ["Input.Password"] = wrongPassword,
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains("name=\"Input.Password\"", page);
+        Assert.Contains("Error: Incorrect password.", page);
+        Assert.False(page.Contains(wrongPassword, StringComparison.Ordinal), "DeletePersonalData failure HTML reflected Input.Password.");
+    }
+
+    [Theory]
     [InlineData("not-an-email", true, 0)]
     [InlineData("STUDENT@EXAMPLE.INVALID", true, 0)]
     [InlineData("KNOWN@EXAMPLE.INVALID", true, 0)]
