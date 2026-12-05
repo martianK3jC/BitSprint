@@ -1,23 +1,24 @@
+using System.Buffers.Text;
+using System.Net;
+using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
+using BitSprint.Components.Account;
 using BitSprint.Data;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using Npgsql;
-using System.Buffers.Text;
-using System.Net;
-using System.Security.Claims;
-using System.Text.Json;
-using System.Text;
 using Xunit;
 
 namespace BitSprint.IntegrationTests;
@@ -28,6 +29,111 @@ public sealed class AccountRequestOfflineTests
     private const string OptionsPath = "/Account/PasskeyRequestOptions";
     private static readonly ApplicationUser KnownUser = new() { Email = "known@example.invalid" };
     private static readonly byte[] KnownCredentialId = new byte[32];
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("invalid")]
+    [InlineData("expired")]
+    [InlineData("malformed")]
+    [InlineData("missing")]
+    [InlineData("unknown-account")]
+    public async Task ConfirmationPageShowsCloseTabGuidanceOnlyAfterSuccess(string linkState)
+    {
+        var fixture = new AccountFixture();
+        var user = fixture.User;
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+        using var scope = app.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var token = await users.GenerateEmailConfirmationTokenAsync(user);
+        if (linkState == "expired")
+        {
+            app.Services.GetRequiredService<IOptions<DataProtectionTokenProviderOptions>>()
+                .Value.TokenLifespan = TimeSpan.FromMinutes(-1);
+        }
+
+        var code = linkState switch
+        {
+            "invalid" => Base64Url.EncodeToString("invalid-test-token"u8),
+            "malformed" => "!",
+            "missing" => null,
+            _ => Base64Url.EncodeToString(Encoding.UTF8.GetBytes(token))
+        };
+        var link = QueryHelpers.AddQueryString("/Account/ConfirmEmail", new Dictionary<string, string?>
+        {
+            ["userId"] = linkState == "unknown-account" ? Guid.NewGuid().ToString() : user.Id,
+            ["code"] = code
+        });
+
+        using var response = await client.GetAsync(link);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        if (linkState == "valid")
+        {
+            Assert.Contains("<h1>Account confirmed</h1>", body);
+            Assert.Contains("You can close this tab and return to BitSprint to sign in.", body);
+            Assert.True(user.EmailConfirmed);
+        }
+        else
+        {
+            Assert.Contains("Error confirming your email.", body);
+            Assert.DoesNotContain("Account confirmed", body);
+            Assert.DoesNotContain("close this tab", body);
+            Assert.False(user.EmailConfirmed);
+        }
+
+        Assert.DoesNotContain("<nav", body);
+        Assert.DoesNotContain("class=\"sidebar", body);
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("invalid")]
+    [InlineData("expired")]
+    public async Task RepeatConfirmationLinkRequiresValidTokenAndSkipsSecondUpdate(string linkState)
+    {
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+        using var scope = app.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var token = await users.GenerateEmailConfirmationTokenAsync(fixture.User);
+        var validLink = ConfirmationLink(token);
+
+        var firstPage = await client.GetStringAsync(validLink);
+        Assert.Contains("<h1>Account confirmed</h1>", firstPage);
+        Assert.True(fixture.User.EmailConfirmed);
+        Assert.Equal(1, fixture.Updates);
+
+        if (linkState == "expired")
+        {
+            app.Services.GetRequiredService<IOptions<DataProtectionTokenProviderOptions>>()
+                .Value.TokenLifespan = TimeSpan.FromMinutes(-1);
+        }
+
+        var repeatLink = linkState == "invalid" ? ConfirmationLink("invalid-test-token") : validLink;
+        var repeatPage = await client.GetStringAsync(repeatLink);
+        Assert.Equal(1, fixture.Updates);
+        Assert.True(fixture.User.EmailConfirmed);
+        if (linkState == "valid")
+        {
+            Assert.Contains("<h1>Email already confirmed</h1>", repeatPage);
+            Assert.Contains("You can close this tab and return to BitSprint to sign in.", repeatPage);
+        }
+        else
+        {
+            Assert.Contains("Error confirming your email.", repeatPage);
+            Assert.DoesNotContain("Email already confirmed", repeatPage);
+            Assert.DoesNotContain("close this tab", repeatPage);
+        }
+
+        string ConfirmationLink(string linkToken) => QueryHelpers.AddQueryString("/Account/ConfirmEmail",
+            new Dictionary<string, string?>
+            {
+                ["userId"] = fixture.User.Id,
+                ["code"] = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(linkToken))
+            });
+    }
 
     [Theory]
     [InlineData("Display Name <student@example.invalid>")]
@@ -98,6 +204,303 @@ public sealed class AccountRequestOfflineTests
                 : null;
             return (ids, userId);
         }
+    }
+
+    [Theory]
+    [InlineData("missing@example.invalid", false, true, 0)]
+    [InlineData("student@example.invalid", true, true, 0)]
+    [InlineData("STUDENT@EXAMPLE.INVALID", false, true, 1)]
+    [InlineData("student@example.invalid", false, false, 1)]
+    public async Task ResendUsesTheSameFeedbackRegardlessOfAccountOrDelivery(
+        string email, bool confirmed, bool deliverySucceeds, int expectedAttempts)
+    {
+        var fixture = new AccountFixture();
+        fixture.User.EmailConfirmed = confirmed;
+        var sender = new OfflineEmailSender(deliverySucceeds);
+        await using var app = new OfflineApp(sender, fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+        await AssertNeutralResendAsync(client, email);
+
+        Assert.Equal(expectedAttempts, sender.Attempts);
+        Assert.Equal(deliverySucceeds ? expectedAttempts : 0, sender.DeliveredConfirmations);
+        if (expectedAttempts > 0)
+        {
+            Assert.Equal(fixture.User.Email, sender.LastConfirmationRecipient);
+        }
+    }
+
+    [Fact]
+    public async Task ResendSharesTheSignupReservationForTheNormalizedEmail()
+    {
+        const string email = "new-student@example.invalid";
+        var fixture = new AccountFixture();
+        var sender = new OfflineEmailSender(true);
+        var clock = new TestClock();
+        await using var app = new OfflineApp(sender, fixture, clock);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+        using var signup = await PostAsync(client, "/Account/Register", new()
+        {
+            ["_handler"] = "register",
+            ["Input.Email"] = email,
+            ["Input.UserName"] = "New_Student",
+            ["Input.Password"] = AccountFixture.Password,
+            ["Input.ConfirmPassword"] = AccountFixture.Password,
+        });
+
+        Assert.Equal(HttpStatusCode.OK, signup.StatusCode);
+        Assert.Equal(email, fixture.CreatedUser?.Email);
+        Assert.Equal(1, sender.DeliveredConfirmations);
+
+        clock.Advance(TimeSpan.FromSeconds(60) - TimeSpan.FromTicks(1));
+        await AssertNeutralResendAsync(client, email.ToUpperInvariant());
+        Assert.Equal(1, sender.Attempts);
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        await AssertNeutralResendAsync(client, email);
+        Assert.Equal(2, sender.Attempts);
+        Assert.Equal(2, sender.DeliveredConfirmations);
+    }
+
+    [Fact]
+    public async Task FailedResendConsumesOneFullReservation()
+    {
+        var fixture = new AccountFixture();
+        var sender = new OfflineEmailSender(false);
+        var clock = new TestClock();
+        await using var app = new OfflineApp(sender, fixture, clock);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+        await AssertNeutralResendAsync(client, "student@example.invalid");
+        Assert.Equal(1, sender.Attempts);
+        Assert.Equal(0, sender.DeliveredConfirmations);
+
+        sender.SendSucceeds = true;
+        clock.Advance(TimeSpan.FromSeconds(60) - TimeSpan.FromTicks(1));
+        await AssertNeutralResendAsync(client, "STUDENT@EXAMPLE.INVALID");
+        Assert.Equal(1, sender.Attempts);
+        Assert.Equal(0, sender.DeliveredConfirmations);
+
+        clock.Advance(TimeSpan.FromTicks(1));
+        await AssertNeutralResendAsync(client, "student@example.invalid");
+        Assert.Equal(2, sender.Attempts);
+        Assert.Equal(1, sender.DeliveredConfirmations);
+    }
+
+    [Theory]
+    [InlineData("/Account/ResendEmailConfirmation", "resend-email-confirmation", "Could not request a confirmation link right now. Please try again later.")]
+    [InlineData("/Account/ForgotPassword", "forgot-password", "Could not request a password reset link right now. Please try again later.")]
+    public async Task PublicEmailRequestsReturnTheSameSafeFeedbackDuringLookupFailure(
+        string path, string handler, string expected)
+    {
+        var fixture = new AccountFixture { FailLookup = true };
+        var sender = new OfflineEmailSender(true);
+        await using var app = new OfflineApp(sender, fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+        foreach (var email in new[] { "student@example.invalid", "missing@example.invalid" })
+        {
+            using var response = await PostEmailAsync(client, path, handler, email);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var page = await response.Content.ReadAsStringAsync();
+            Assert.Contains(expected, page);
+            Assert.DoesNotContain(AccountFixture.LookupDiagnostic, page);
+        }
+
+        Assert.Equal(0, sender.Attempts);
+        Assert.Equal(0, sender.ResetAttempts);
+    }
+
+    [Theory]
+    [InlineData("missing@example.invalid", false, true, 0)]
+    [InlineData("student@example.invalid", false, true, 0)]
+    [InlineData("STUDENT@EXAMPLE.INVALID", true, true, 1)]
+    [InlineData("student@example.invalid", true, false, 1)]
+    public async Task ForgotPasswordUsesTheSameAcknowledgementRegardlessOfAccountOrDelivery(
+        string email, bool confirmed, bool deliverySucceeds, int expectedAttempts)
+    {
+        const string acknowledgement = "/Account/ForgotPasswordConfirmation";
+        var fixture = new AccountFixture();
+        fixture.User.EmailConfirmed = confirmed;
+        var sender = new OfflineEmailSender(deliverySucceeds);
+        await using var app = new OfflineApp(sender, fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        using var response = await PostEmailAsync(client, "/Account/ForgotPassword", "forgot-password", email);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal(acknowledgement, response.Headers.Location?.AbsolutePath);
+        var page = await client.GetStringAsync(acknowledgement);
+        Assert.Contains("If your account can be recovered, check your email for a password reset link.", page);
+        Assert.DoesNotContain("/Account/ResetPassword?", page);
+        Assert.Equal(expectedAttempts, sender.ResetAttempts);
+        Assert.Equal(0, sender.Attempts);
+        if (expectedAttempts > 0)
+        {
+            Assert.Equal(fixture.User.Email, sender.LastResetRecipient);
+            Assert.Contains("/Account/ResetPassword?code=", sender.LastResetLink);
+        }
+    }
+
+    [Theory]
+    [InlineData("missing@example.invalid", true, false, false, false)]
+    [InlineData("Student_1", true, false, false, false)]
+    [InlineData("student@example.invalid", false, false, false, false)]
+    [InlineData("student@example.invalid", true, true, false, false)]
+    [InlineData("student@example.invalid", true, false, true, false)]
+    [InlineData("STUDENT@EXAMPLE.INVALID", true, false, false, true)]
+    public async Task PasswordLoginUsesEmailAndReturnsSafeFeedback(
+        string email, bool confirmed, bool wrongPassword, bool failLookup, bool signsIn)
+    {
+        var fixture = new AccountFixture { FailLookup = failLookup };
+        fixture.User.EmailConfirmed = confirmed;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        var loginPage = await client.GetStringAsync("/Account/Login");
+        Assert.Contains("href=\"Account/ResendEmailConfirmation\"", loginPage);
+        Assert.Contains("href=\"Account/ForgotPassword\"", loginPage);
+
+        using var response = await PostAsync(client, "/Account/Login", new()
+        {
+            ["_handler"] = "login",
+            ["Input.Email"] = email,
+            ["Input.Password"] = wrongPassword ? "Wrong.Test-Password1" : AccountFixture.Password,
+        });
+
+        var cookieName = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+            .Get(IdentityConstants.ApplicationScheme).Cookie.Name;
+        var hasApplicationCookie = response.Headers.TryGetValues("Set-Cookie", out var cookies)
+            && cookies.Any(value => SetCookieHeaderValue.Parse(value).Name.Value == cookieName);
+        Assert.Equal(signsIn ? HttpStatusCode.Redirect : HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(signsIn, hasApplicationCookie);
+        if (signsIn)
+        {
+            return;
+        }
+
+        var page = await response.Content.ReadAsStringAsync();
+        var expected = failLookup ? "Could not sign in right now. Please try again later."
+            : email == fixture.User.UserName ? "not a valid e-mail address" : "Invalid login attempt.";
+        Assert.Contains(expected, page);
+        Assert.DoesNotContain(AccountFixture.LookupDiagnostic, page);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("malformed")]
+    [InlineData("invalid")]
+    [InlineData("expired")]
+    [InlineData("unknown-account")]
+    public async Task PasswordResetRejectsUnusableLinksWithTheSameFeedback(string linkState)
+    {
+        const string invalid = "/Account/InvalidPasswordReset";
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        var path = linkState switch
+        {
+            "missing" => "/Account/ResetPassword",
+            "malformed" => "/Account/ResetPassword?code=%25",
+            _ => await CreateResetPathAsync(app, fixture, linkState),
+        };
+        using var response = linkState is "missing" or "malformed"
+            ? await client.GetAsync(path)
+            : await SubmitResetAsync(client, path,
+                linkState == "unknown-account" ? "missing@example.invalid" : "student@example.invalid",
+                "New.Test-Password2");
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal(invalid, response.Headers.Location?.AbsolutePath);
+        Assert.Contains("The password reset link is invalid.", await client.GetStringAsync(invalid));
+        Assert.Equal(0, fixture.Updates);
+        Assert.Null(fixture.User.PasswordHash);
+    }
+
+    [Theory]
+    [InlineData("weak-password", false)]
+    [InlineData("New.Test-Password2", true)]
+    public async Task ValidPasswordResetShowsSuccessOnlyAfterTheStoreUpdates(string password, bool accepted)
+    {
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        var path = await CreateResetPathAsync(app, fixture, "valid");
+
+        using var response = await SubmitResetAsync(client, path, "student@example.invalid", password);
+
+        if (accepted)
+        {
+            const string success = "/Account/ResetPasswordConfirmation";
+            Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+            Assert.Equal(success, response.Headers.Location?.AbsolutePath);
+            Assert.Contains("Your password has been reset.", await client.GetStringAsync(success));
+            Assert.Equal(1, fixture.Updates);
+            using var scope = app.Services.CreateScope();
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            Assert.True(await users.CheckPasswordAsync(fixture.User, password));
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+            Assert.Contains("Passwords must have", page);
+            Assert.False(page.Contains(password, StringComparison.Ordinal), "The response contains the rejected password.");
+            Assert.Equal(0, fixture.Updates);
+            Assert.Null(fixture.User.PasswordHash);
+        }
+    }
+
+    [Fact]
+    public async Task PasswordResetMismatchShowsValidationWithoutEchoingEitherPassword()
+    {
+        const string password = "New.Test-Password2";
+        const string confirmation = "Different.Test-Password3";
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        var path = await CreateResetPathAsync(app, fixture, "valid");
+
+        using var response = await SubmitResetAsync(client, path, "student@example.invalid", password, confirmation);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains("The password and confirmation password do not match.", page);
+        Assert.Contains("name=\"Input.Password\"", page);
+        Assert.Contains("name=\"Input.ConfirmPassword\"", page);
+        Assert.Equal(0, fixture.Updates);
+        Assert.Null(fixture.User.PasswordHash);
+        Assert.Multiple(
+            () => Assert.False(page.Contains(password, StringComparison.Ordinal), "The response contains the submitted password."),
+            () => Assert.False(page.Contains(confirmation, StringComparison.Ordinal), "The response contains the submitted confirmation password."));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedPasswordResetSaveReturnsSafeFeedback(bool storageUnavailable)
+    {
+        const string password = "New.Test-Password2";
+        var fixture = new AccountFixture
+        {
+            UpdateFailure = storageUnavailable ? UpdateFailure.StorageUnavailable : UpdateFailure.Conflict,
+        };
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        var path = await CreateResetPathAsync(app, fixture, "valid");
+
+        using var response = await SubmitResetAsync(client, path, "student@example.invalid", password);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var page = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync());
+        Assert.Contains("Could not reset your password right now. Please try again later.", page);
+        Assert.DoesNotContain("Simulated password write failure.", page);
+        Assert.DoesNotContain("Your password has been reset.", page);
+        Assert.False(page.Contains(password, StringComparison.Ordinal), "The response contains the submitted password.");
+        Assert.Equal(0, fixture.Updates);
     }
 
     [Theory]
@@ -381,8 +784,43 @@ public sealed class AccountRequestOfflineTests
         Assert.DoesNotContain("Simulated", page);
     }
 
+    private static async Task AssertNeutralResendAsync(HttpClient client, string email)
+    {
+        using var response = await PostEmailAsync(client, "/Account/ResendEmailConfirmation", "resend-email-confirmation", email);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("If your account needs confirmation, check your email for a confirmation link.", body);
+        Assert.DoesNotContain("/Account/ConfirmEmail?", body);
+    }
+
     private static Task<HttpResponseMessage> PostEmailAsync(HttpClient client, string path, string handler, string email) =>
         PostAsync(client, path, new() { ["_handler"] = handler, ["Input.Email"] = email });
+
+    private static async Task<string> CreateResetPathAsync(OfflineApp app, AccountFixture fixture, string linkState)
+    {
+        using var scope = app.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+        var token = linkState == "invalid" ? "invalid-test-token"
+            : await users.GeneratePasswordResetTokenAsync(fixture.User);
+        if (linkState == "expired")
+        {
+            app.Services.GetRequiredService<IOptions<DataProtectionTokenProviderOptions>>()
+                .Value.TokenLifespan = TimeSpan.FromMinutes(-1);
+        }
+
+        return QueryHelpers.AddQueryString("/Account/ResetPassword", "code",
+            Base64Url.EncodeToString(Encoding.UTF8.GetBytes(token)));
+    }
+
+    private static Task<HttpResponseMessage> SubmitResetAsync(HttpClient client, string path, string email, string password,
+        string? confirmation = null) =>
+        PostAsync(client, path, new()
+        {
+            ["_handler"] = "reset-password",
+            ["Input.Email"] = email,
+            ["Input.Password"] = password,
+            ["Input.ConfirmPassword"] = confirmation ?? password,
+        });
 
     private static async Task<HttpResponseMessage> PostAsync(HttpClient client, string path, Dictionary<string, string> form)
     {
@@ -392,7 +830,7 @@ public sealed class AccountRequestOfflineTests
         return await client.SendAsync(request);
     }
 
-    private sealed class OfflineApp(OfflineEmailSender? sender = null, AccountFixture? account = null) : WebApplicationFactory<Program>
+    private sealed class OfflineApp(OfflineEmailSender? sender = null, AccountFixture? account = null, TestClock? clock = null) : WebApplicationFactory<Program>
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
@@ -406,7 +844,12 @@ public sealed class AccountRequestOfflineTests
             {
                 services.RemoveAll<IUserStore<ApplicationUser>>();
                 services.AddScoped<IUserStore<ApplicationUser>>(provider =>
-                    new OfflineUserStore(provider.GetRequiredService<PostgresIdentityDbContext>(), account));
+                    new OfflineUserStore(provider.GetRequiredService<PostgresIdentityDbContext>(), sender is not null, account));
+                if (clock is not null)
+                {
+                    services.RemoveAll<TimeProvider>();
+                    services.AddSingleton<TimeProvider>(clock);
+                }
                 if (sender is not null)
                 {
                     services.RemoveAll<IEmailSender<ApplicationUser>>();
@@ -428,27 +871,44 @@ public sealed class AccountRequestOfflineTests
             NormalizedEmail = "STUDENT@EXAMPLE.INVALID",
             SecurityStamp = "offline-test-stamp",
         };
+        public ApplicationUser? CreatedUser { get; set; }
+        public bool FailLookup { get; init; }
         public bool FailIdLookup { get; set; }
+        public UpdateFailure UpdateFailure { get; init; }
         public int Updates { get; set; }
         public string? EmailChangeOutcome { get; init; }
         public bool RecoveryReadPending { get; set; }
         public int FreshRecoveryReads { get; set; }
     }
 
-    private sealed class OfflineUserStore(PostgresIdentityDbContext context, AccountFixture? account)
+    private enum UpdateFailure
+    {
+        None,
+        Conflict,
+        StorageUnavailable,
+    }
+
+    private sealed class OfflineUserStore(PostgresIdentityDbContext context, bool allowSignup, AccountFixture? account)
         : UserStore<ApplicationUser>(context)
     {
         private ApplicationUser? trackedUser;
 
         public override Task<ApplicationUser?> FindByEmailAsync(string normalizedEmail, CancellationToken cancellationToken = default)
         {
+            if (account?.FailLookup == true)
+            {
+                throw new NpgsqlException(AccountFixture.LookupDiagnostic);
+            }
+
             if (normalizedEmail == "KNOWN@EXAMPLE.INVALID")
             {
                 return Task.FromResult<ApplicationUser?>(KnownUser);
             }
 
             var user = account?.User;
-            return Task.FromResult(normalizedEmail == user?.NormalizedEmail ? user : null);
+            var createdUser = account?.CreatedUser;
+            return Task.FromResult(normalizedEmail == user?.NormalizedEmail ? user
+                : normalizedEmail == createdUser?.NormalizedEmail ? createdUser : null);
         }
 
         public override Task<ApplicationUser?> FindByIdAsync(string userId, CancellationToken cancellationToken = default)
@@ -504,13 +964,32 @@ public sealed class AccountRequestOfflineTests
                 ? [new(KnownCredentialId, [], DateTimeOffset.UnixEpoch, 0, ["usb"], true, false, false, [], [])]
                 : []);
 
-        public override Task<ApplicationUser?> FindByNameAsync(string normalizedUserName, CancellationToken cancellationToken = default) =>
-            account is null
-                ? throw new InvalidOperationException("An invalid signup must stop before looking up the username.")
-                : Task.FromResult(normalizedUserName == account.User.NormalizedUserName ? account.User : null);
+        public override Task<ApplicationUser?> FindByNameAsync(string normalizedUserName, CancellationToken cancellationToken = default)
+        {
+            if (account is not null)
+            {
+                return Task.FromResult(normalizedUserName == account.User.NormalizedUserName ? account.User
+                    : normalizedUserName == account.CreatedUser?.NormalizedUserName ? account.CreatedUser : null);
+            }
 
-        public override Task<IdentityResult> CreateAsync(ApplicationUser user, CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("This test store must never persist an account.");
+            return allowSignup ? Task.FromResult<ApplicationUser?>(null)
+                : throw new InvalidOperationException("An invalid signup must stop before looking up the username.");
+        }
+
+        public override Task<IdentityResult> CreateAsync(ApplicationUser user, CancellationToken cancellationToken = default)
+        {
+            if (!allowSignup)
+            {
+                throw new InvalidOperationException("This test store must never persist an account.");
+            }
+
+            if (account is not null)
+            {
+                account.CreatedUser = user;
+            }
+
+            return Task.FromResult(IdentityResult.Success);
+        }
 
         public override Task<IdentityResult> UpdateAsync(ApplicationUser user, CancellationToken cancellationToken = default)
         {
@@ -549,24 +1028,42 @@ public sealed class AccountRequestOfflineTests
                 return Task.FromResult(IdentityResult.Success);
             }
 
-            throw new InvalidOperationException("Only the seeded account fixture can be updated.");
+            if (account is null || user != account.User)
+            {
+                throw new InvalidOperationException("Only the seeded account fixture can be updated.");
+            }
+
+            if (account.UpdateFailure == UpdateFailure.StorageUnavailable)
+            {
+                throw new NpgsqlException("Simulated password write failure.");
+            }
+
+            if (account.UpdateFailure == UpdateFailure.Conflict)
+            {
+                return Task.FromResult(IdentityResult.Failed(new IdentityErrorDescriber().ConcurrencyFailure()));
+            }
+
+            account.Updates++;
+            return Task.FromResult(IdentityResult.Success);
         }
     }
 
     private sealed class OfflineEmailSender(bool sendSucceeds) : IEmailSender<ApplicationUser>
     {
-            public int Attempts { get; private set; }
+        public bool SendSucceeds { get; set; } = sendSucceeds;
+        public int Attempts { get; private set; }
         public int DeliveredConfirmations { get; private set; }
         public int ResetAttempts { get; private set; }
         public string? LastConfirmationRecipient { get; private set; }
         public string? LastConfirmationLink { get; private set; }
         public string? LastResetRecipient { get; private set; }
+        public string? LastResetLink { get; private set; }
 
         public Task SendConfirmationLinkAsync(ApplicationUser user, string email, string confirmationLink)
         {
             Attempts++;
             LastConfirmationRecipient = email;
-            if (sendSucceeds)
+            if (SendSucceeds)
             {
                 DeliveredConfirmations++;
                 LastConfirmationLink = confirmationLink;
@@ -579,10 +1076,11 @@ public sealed class AccountRequestOfflineTests
         {
             ResetAttempts++;
             LastResetRecipient = email;
+            LastResetLink = resetLink;
             return DeliveryResult();
         }
 
-        private Task DeliveryResult() => sendSucceeds ? Task.CompletedTask
+        private Task DeliveryResult() => SendSucceeds ? Task.CompletedTask
             : Task.FromException(new InvalidOperationException("Simulated delivery failure."));
 
         public Task SendPasswordResetCodeAsync(ApplicationUser user, string email, string resetCode) =>

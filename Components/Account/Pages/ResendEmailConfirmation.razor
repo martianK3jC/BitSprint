@@ -6,12 +6,12 @@
 @using Microsoft.AspNetCore.Identity
 @using Microsoft.AspNetCore.WebUtilities
 @using BitSprint.Data
+@using Npgsql
 
 @inject UserManager<ApplicationUser> UserManager
 @inject IEmailSender<ApplicationUser> EmailSender
 @inject ConfirmationSendCooldown ConfirmationCooldown
 @inject NavigationManager NavigationManager
-@inject IdentityRedirectManager RedirectManager
 
 <PageTitle>Resend email confirmation</PageTitle>
 
@@ -49,28 +49,38 @@
 
     private async Task OnValidSubmitAsync()
     {
-        var user = await UserManager.FindByEmailAsync(Input.Email!);
         message = "If your account needs confirmation, check your email for a confirmation link.";
-        if (user is null || user.EmailConfirmed)
+        try
         {
-            return;
-        }
+            var user = await UserManager.FindByEmailAsync(Input.Email);
+            if (user is null || user.EmailConfirmed || await UserManager.GetEmailAsync(user) is not { Length: > 0 } storedEmail)
+            {
+                return;
+            }
 
-        var userId = await UserManager.GetUserIdAsync(user);
-        var code = await UserManager.GenerateEmailConfirmationTokenAsync(user);
-        code = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(code));
-        var callbackUrl = NavigationManager.GetUriWithQueryParameters(
-            NavigationManager.ToAbsoluteUri("Account/ConfirmEmail").AbsoluteUri,
-            new Dictionary<string, object?> { ["userId"] = userId, ["code"] = code });
-        var storedEmail = await UserManager.GetEmailAsync(user);
-        if (string.IsNullOrEmpty(storedEmail))
-        {
-            throw new InvalidOperationException("Users must have an email.");
-        }
+            var userId = await UserManager.GetUserIdAsync(user);
+            var code = await UserManager.GenerateEmailConfirmationTokenAsync(user);
+            code = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(code));
+            var callbackUrl = NavigationManager.GetUriWithQueryParameters(
+                NavigationManager.ToAbsoluteUri("Account/ConfirmEmail").AbsoluteUri,
+                new Dictionary<string, object?> { ["userId"] = userId, ["code"] = code });
+            if (!ConfirmationCooldown.TryBeginAttempt(user))
+            {
+                return;
+            }
 
-        if (ConfirmationCooldown.TryBeginAttempt(user))
+            try
+            {
+                await EmailSender.SendConfirmationLinkAsync(user, storedEmail, HtmlEncoder.Default.Encode(callbackUrl));
+            }
+            catch (InvalidOperationException)
+            {
+                // Delivery failures keep the same public response and consume the reservation.
+            }
+        }
+        catch (NpgsqlException)
         {
-            await EmailSender.SendConfirmationLinkAsync(user, storedEmail, HtmlEncoder.Default.Encode(callbackUrl));
+            message = "Error: Could not request a confirmation link right now. Please try again later.";
         }
     }
 

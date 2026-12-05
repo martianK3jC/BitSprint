@@ -183,7 +183,7 @@ public sealed class AccountFlowTests : IAsyncLifetime
         Assert.Equal(2, mail.DeliveredCount);
 
         using var confirmed = await client.GetAsync(mail.DeliveredLink(1).PathAndQuery);
-        AssertPageContains(await ReadPageAsync(client, confirmed), "Thank you for confirming");
+        AssertPageContains(await ReadPageAsync(client, confirmed), "Account confirmed");
         clock.Advance(TimeSpan.FromSeconds(60));
         var confirmedStatus = await ResendAsync(client, email);
         Assert.True(cooldownStatus == confirmedStatus, "Resend disclosed confirmation state.");
@@ -300,7 +300,7 @@ public sealed class AccountFlowTests : IAsyncLifetime
     private async Task ConfirmAndSignInAsync(HttpClient client, string email, Uri link, string expectedId)
     {
         using var confirmation = await client.GetAsync(link.PathAndQuery);
-        AssertPageContains(await ReadPageAsync(client, confirmation), "Thank you for confirming");
+        AssertPageContains(await ReadPageAsync(client, confirmation), "Account confirmed");
 
         using var signIn = await SignInAsync(client, email);
         Assert.True((int)signIn.StatusCode is >= 300 and < 400, "Confirmed sign-in did not redirect.");

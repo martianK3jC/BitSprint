@@ -1,4 +1,5 @@
 ﻿@page "/Account/ConfirmEmail"
+@layout ConfirmationLayout
 
 @using System.Text
 @using Microsoft.AspNetCore.Identity
@@ -6,18 +7,22 @@
 @using BitSprint.Data
 
 @inject UserManager<ApplicationUser> UserManager
-@inject IdentityRedirectManager RedirectManager
 
-<PageTitle>Confirm email</PageTitle>
+<PageTitle>@(successHeading ?? "Email confirmation")</PageTitle>
 
-<h1>Confirm email</h1>
-<StatusMessage Message="@statusMessage" />
+@if (successHeading is not null)
+{
+    <h1>@successHeading</h1>
+    <p>You can close this tab and return to BitSprint to sign in.</p>
+}
+else
+{
+    <h1>Email confirmation</h1>
+    <StatusMessage Message="Error confirming your email. Return to BitSprint to request a new confirmation link." />
+}
 
 @code {
-    private string? statusMessage;
-
-    [CascadingParameter]
-    private HttpContext HttpContext { get; set; } = default!;
+    private string? successHeading;
 
     [SupplyParameterFromQuery]
     private string? UserId { get; set; }
@@ -27,23 +32,38 @@
 
     protected override async Task OnInitializedAsync()
     {
-        if (UserId is null || Code is null)
+        if (string.IsNullOrWhiteSpace(UserId) || string.IsNullOrWhiteSpace(Code))
         {
-            RedirectManager.RedirectTo("");
+            return;
+        }
+
+        string code;
+        try
+        {
+            code = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(Code));
+        }
+        catch (FormatException)
+        {
             return;
         }
 
         var user = await UserManager.FindByIdAsync(UserId);
         if (user is null)
         {
-            HttpContext.Response.StatusCode = StatusCodes.Status404NotFound;
-            statusMessage = $"Error loading user with ID {UserId}";
+            return;
         }
-        else
+
+        if (await UserManager.IsEmailConfirmedAsync(user))
         {
-            var code = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(Code));
-            var result = await UserManager.ConfirmEmailAsync(user, code);
-            statusMessage = result.Succeeded ? "Thank you for confirming your email." : "Error confirming your email.";
+            var tokenIsValid = await UserManager.VerifyUserTokenAsync(user,
+                UserManager.Options.Tokens.EmailConfirmationTokenProvider,
+                UserManager<ApplicationUser>.ConfirmEmailTokenPurpose, code);
+
+            successHeading = tokenIsValid ? "Email already confirmed" : null;
+            return;
         }
+
+        var result = await UserManager.ConfirmEmailAsync(user, code);
+        successHeading = result.Succeeded ? "Account confirmed" : null;
     }
 }
