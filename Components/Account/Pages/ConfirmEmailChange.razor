@@ -1,75 +1,71 @@
-﻿@page "/Account/ConfirmEmailChange"
-
+@page "/Account/ConfirmEmailChange"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
 @using System.Text
 @using Microsoft.AspNetCore.Identity
 @using Microsoft.AspNetCore.WebUtilities
 @using BitSprint.Data
-
+@using Npgsql
 @inject UserManager<ApplicationUser> UserManager
 @inject SignInManager<ApplicationUser> SignInManager
-@inject IdentityRedirectManager RedirectManager
+@inject AccountEmailChange EmailChange
 
 <PageTitle>Confirm email change</PageTitle>
-
 <h1>Confirm email change</h1>
-
 <StatusMessage Message="@message" />
+@if (message is null)
+{
+    <form method="post" @formname="confirm-email-change" @onsubmit="ConfirmAsync">
+        <button type="submit" class="btn btn-primary">Confirm email change</button>
+    </form>
+}
 
 @code {
     private string? message;
+    [CascadingParameter] private HttpContext HttpContext { get; set; } = default!;
+    [SupplyParameterFromQuery] private string? UserId { get; set; }
+    [SupplyParameterFromQuery] private string? Email { get; set; }
+    [SupplyParameterFromQuery] private string? Code { get; set; }
 
-    [CascadingParameter]
-    private HttpContext HttpContext { get; set; } = default!;
-
-    [SupplyParameterFromTempData(Name = IdentityRedirectManager.StatusMessageKey)]
-    private string? IdentityStatusMessage { get; set; }
-
-    [SupplyParameterFromQuery]
-    private string? UserId { get; set; }
-
-    [SupplyParameterFromQuery]
-    private string? Email { get; set; }
-
-    [SupplyParameterFromQuery]
-    private string? Code { get; set; }
-
-    protected override async Task OnInitializedAsync()
+    protected override void OnInitialized()
     {
-        message = IdentityStatusMessage;
-        IdentityStatusMessage = null;
-
-        if (UserId is null || Email is null || Code is null)
+        if (UserId is null || UserId != UserManager.GetUserId(HttpContext.User)
+            || !AccountEmailChange.IsValidAddress(Email) || string.IsNullOrEmpty(Code))
         {
-            IdentityStatusMessage = "Error: Invalid email change confirmation link.";
-            RedirectManager.RedirectTo("Account/Login");
+            message = AccountEmailChange.InvalidLink;
+        }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (message is not null)
+        {
             return;
         }
 
-        var user = await UserManager.FindByIdAsync(UserId);
-        if (user is null)
+        string token;
+        try
         {
-            message = $"Error: Unable to find user with Id '{UserId}'";
+            token = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(Code!));
+        }
+        catch (FormatException)
+        {
+            message = AccountEmailChange.InvalidLink;
             return;
         }
 
-        var code = Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(Code));
-        var result = await UserManager.ChangeEmailAsync(user, Email, code);
-        if (!result.Succeeded)
+        var (saved, error) = await EmailChange.ConfirmAsync(HttpContext.User, Email!, token);
+        message = error;
+        if (saved is not null)
         {
-            message = "Error changing email.";
-            return;
+            try
+            {
+                await SignInManager.RefreshSignInAsync(saved);
+                message = "Your email has been changed.";
+            }
+            catch (NpgsqlException)
+            {
+                message = "Your email has been changed. Please sign in again with your new email address.";
+            }
         }
-
-        // In our UI email and user name are one and the same, so when we update the email
-        // we need to update the user name.
-        var setUserNameResult = await UserManager.SetUserNameAsync(user, Email);
-        if (!setUserNameResult.Succeeded)
-        {
-            message = "Error changing user name.";
-            return;
-        }
-
-        await SignInManager.RefreshSignInAsync(user);
-        message = "Thank you for confirming your email change.";
     }
 }

@@ -44,6 +44,7 @@ builder.Services.AddSingleton<IEmailSender<ApplicationUser>, MailpitEmailSender>
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ConfirmationSendCooldown>();
 builder.Services.AddScoped<AccountRegistration>();
+builder.Services.AddScoped<AccountEmailChange>();
 
 var app = builder.Build();
 // Validate configuration before serving requests. Creating the data source opens no connections.
