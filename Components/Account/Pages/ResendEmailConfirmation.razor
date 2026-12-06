@@ -1,16 +1,12 @@
 ﻿@page "/Account/ResendEmailConfirmation"
 
 @using System.ComponentModel.DataAnnotations
-@using System.Text
-@using System.Text.Encodings.Web
 @using Microsoft.AspNetCore.Identity
-@using Microsoft.AspNetCore.WebUtilities
 @using BitSprint.Data
 @using Npgsql
 
 @inject UserManager<ApplicationUser> UserManager
-@inject IEmailSender<ApplicationUser> EmailSender
-@inject ConfirmationSendCooldown ConfirmationCooldown
+@inject AccountConfirmationService ConfirmationService
 @inject NavigationManager NavigationManager
 
 <PageTitle>Resend email confirmation</PageTitle>
@@ -21,7 +17,7 @@
 <StatusMessage Message="@message" />
 <div class="row">
     <div class="col-md-4">
-        <EditForm Model="Input" FormName="resend-email-confirmation" OnValidSubmit="OnValidSubmitAsync" method="post">
+        <EditForm Model="Input" FormName="resend-email-confirmation" OnValidSubmit="OnValidSubmitAsync" method="post" data-enhance="false">
             <DataAnnotationsValidator />
             <div role="alert" aria-atomic="true">
                 <ValidationSummary class="text-danger" />
@@ -35,14 +31,9 @@
                              data-start-cooldown="@(startCooldown ? "true" : null)">
                 <button type="submit"
                         class="w-100 btn btn-lg btn-primary"
-                        data-cooldown-button
-                        aria-describedby="resend-cooldown-countdown">
+                        data-cooldown-button>
                     Resend
                 </button>
-                <p id="resend-cooldown-countdown"
-                   class="mt-2 mb-0 text-muted"
-                   data-cooldown-countdown
-                   hidden></p>
                 <p class="visually-hidden"
                    role="status"
                    aria-live="polite"
@@ -72,30 +63,9 @@
         try
         {
             var user = await UserManager.FindByEmailAsync(Input.Email);
-            if (user is null || user.EmailConfirmed || await UserManager.GetEmailAsync(user) is not { Length: > 0 } storedEmail)
-            {
-                return;
-            }
-
-            var userId = await UserManager.GetUserIdAsync(user);
-            var code = await UserManager.GenerateEmailConfirmationTokenAsync(user);
-            code = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(code));
-            var callbackUrl = NavigationManager.GetUriWithQueryParameters(
-                NavigationManager.ToAbsoluteUri("Account/ConfirmEmail").AbsoluteUri,
-                new Dictionary<string, object?> { ["userId"] = userId, ["code"] = code });
-            if (!ConfirmationCooldown.TryBeginAttempt(user))
-            {
-                return;
-            }
-
-            try
-            {
-                await EmailSender.SendConfirmationLinkAsync(user, storedEmail, HtmlEncoder.Default.Encode(callbackUrl));
-            }
-            catch (InvalidOperationException)
-            {
-                // Delivery failures keep the same public response and consume the reservation.
-            }
+            await ConfirmationService.TrySendNeutralResendAsync(
+                user,
+                NavigationManager.ToAbsoluteUri("Account/ConfirmEmail").AbsoluteUri);
         }
         catch (NpgsqlException)
         {

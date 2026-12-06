@@ -77,7 +77,8 @@ public sealed class WorkspaceRouteOfflineTests
         Assert.Matches(@"<a(?=[^>]*\bclass=""navbar-brand"")(?=[^>]*\bhref(?:="""")?)(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
         Assert.Matches(@"<a(?=[^>]*\bclass=""nav-link"")(?=[^>]*\bhref(?:="""")?)(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
         Assert.Matches(@"<a(?=[^>]*\bhref=""app/work-items"")(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
-        Assert.Matches(@"<a(?=[^>]*\bhref=""auth"")(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
+        Assert.DoesNotContain("Auth Required", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("href=\"auth\"", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("learn.microsoft.com/aspnet/core/", html, StringComparison.OrdinalIgnoreCase);
     }
 

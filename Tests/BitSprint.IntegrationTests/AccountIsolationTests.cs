@@ -56,7 +56,7 @@ public sealed class AccountIsolationTests : IAsyncLifetime
 
         foreach (var (postPath, form) in new (string, Dictionary<string, string>)[]
         {
-            ("/Account/Manage", new() { ["_handler"] = "profile", ["Input.PhoneNumber"] = "555-0100" }),
+            ("/Account/Manage/Email", new() { ["_handler"] = "change-email", ["Input.NewEmail"] = "anon@example.invalid" }),
             ("/Account/Manage/DownloadPersonalData", new()),
             ("/Account/PasskeyCreationOptions", new()),
         })
@@ -77,7 +77,7 @@ public sealed class AccountIsolationTests : IAsyncLifetime
         foreach (var (postPath, form) in new (string, Dictionary<string, string>)[]
         {
             ("/Account/Logout", new() { ["returnUrl"] = "" }),
-            ("/Account/Manage", new() { ["_handler"] = "profile", ["Input.PhoneNumber"] = "555-0188" }),
+            ("/Account/Manage/Email", new() { ["_handler"] = "change-email", ["Input.NewEmail"] = "cross@example.invalid" }),
             ("/Account/Manage/DownloadPersonalData", new()),
             ("/Account/PasskeyCreationOptions", new()),
         })
@@ -113,9 +113,6 @@ public sealed class AccountIsolationTests : IAsyncLifetime
         var accountA = host.NewAccount();
         var accountB = host.NewAccount();
         var newEmailA = host.NewEmailAddress();
-        const string phoneA = "555-0101";
-        const string updatedPhoneA = "555-0199";
-        const string phoneB = "555-0202";
 
         using var clientA = host.CreateClient();
         using var clientB = host.CreateClient();
@@ -124,28 +121,9 @@ public sealed class AccountIsolationTests : IAsyncLifetime
         var stateB = await RegisterConfirmAndSignInAsync(clientB, accountB);
         Assert.NotEqual(stateA.Id, stateB.Id);
 
-        // Set distinct synthetic profile markers on each account.
-        using (var setA = await PostFormAsync(clientA, "/Account/Manage", new()
-        {
-            ["_handler"] = "profile",
-            ["Input.PhoneNumber"] = phoneA,
-        }))
-        {
-            Assert.Equal(HttpStatusCode.Redirect, setA.StatusCode);
-        }
-
-        using (var setB = await PostFormAsync(clientB, "/Account/Manage", new()
-        {
-            ["_handler"] = "profile",
-            ["Input.PhoneNumber"] = phoneB,
-        }))
-        {
-            Assert.Equal(HttpStatusCode.Redirect, setB.StatusCode);
-        }
-
-        // Owner-only reads on /auth, /Account/Manage, /Account/Manage/Email, and DownloadPersonalData.
-        await AssertOwnerOnlyReadsAsync(clientA, stateA, phoneA, stateB, phoneB);
-        await AssertOwnerOnlyReadsAsync(clientB, stateB, phoneB, stateA, phoneA);
+        // Owner-only reads on /auth, /Account/Manage (using permanent UserName), /Account/Manage/Email, and DownloadPersonalData.
+        await AssertOwnerOnlyReadsAsync(clientA, stateA, stateB);
+        await AssertOwnerOnlyReadsAsync(clientB, stateB, stateA);
 
         // Caller-supplied identifiers cannot read or mutate the other account.
         using (var forgedManageGet = await clientA.GetAsync($"/Account/Manage?userId={Uri.EscapeDataString(stateB.Id)}"))
@@ -153,21 +131,8 @@ public sealed class AccountIsolationTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.OK, forgedManageGet.StatusCode);
             var html = await forgedManageGet.Content.ReadAsStringAsync();
             Assert.Contains(stateA.Alias!, html);
-            Assert.Contains(phoneA, html);
             Assert.DoesNotContain(stateB.Alias!, html);
-            Assert.DoesNotContain(phoneB, html);
-        }
-
-        using (var forgedManagePost = await PostFormAsync(clientA, $"/Account/Manage?userId={Uri.EscapeDataString(stateB.Id)}", new()
-        {
-            ["_handler"] = "profile",
-            ["userId"] = stateB.Id,
-            ["Input.UserId"] = stateB.Id,
-            ["Input.UserName"] = stateB.Alias!,
-            ["Input.PhoneNumber"] = updatedPhoneA,
-        }))
-        {
-            Assert.Equal(HttpStatusCode.Redirect, forgedManagePost.StatusCode);
+            Assert.DoesNotContain("Input.PhoneNumber", html);
         }
 
         using (var forgedDownload = await PostFormAsync(clientA, $"/Account/Manage/DownloadPersonalData?userId={Uri.EscapeDataString(stateB.Id)}", new()
@@ -178,23 +143,22 @@ public sealed class AccountIsolationTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.OK, forgedDownload.StatusCode);
             var payload = await forgedDownload.Content.ReadAsStringAsync();
             Assert.Contains(stateA.Alias!, payload);
-            Assert.Contains(updatedPhoneA, payload);
+            Assert.Contains(stateA.Email!, payload);
             Assert.DoesNotContain(stateB.Alias!, payload);
             Assert.DoesNotContain(stateB.Email!, payload);
-            Assert.DoesNotContain(phoneB, payload);
         }
 
-        var persistedAAfterUpdate = await GetAccountByIdAsync(host.Services, stateA.Id);
-        var persistedBAfterUpdate = await GetAccountByIdAsync(host.Services, stateB.Id);
-        Assert.True(persistedAAfterUpdate == stateA with { PhoneNumber = updatedPhoneA },
-            "Account A update did not stay scoped to Account A.");
-        Assert.True(persistedBAfterUpdate == stateB with { PhoneNumber = phoneB },
-            "Account B state changed after Account A forged-identifier request.");
+        var persistedABeforeChange = await GetAccountByIdAsync(host.Services, stateA.Id);
+        var persistedBBeforeChange = await GetAccountByIdAsync(host.Services, stateB.Id);
+        Assert.True(persistedABeforeChange == stateA, "Account A changed unexpectedly.");
+        Assert.True(persistedBBeforeChange == stateB, "Account B state changed after Account A forged-identifier request.");
 
-        // Email-change subject isolation: Account B cannot confirm Account A's email-change link.
-        using (var requestChangeA = await PostFormAsync(clientA, "/Account/Manage/Email", new()
+        // Email-change subject isolation: forged ?userId= on request stays scoped to Account A, and Account B cannot confirm Account A's link.
+        using (var requestChangeA = await PostFormAsync(clientA, $"/Account/Manage/Email?userId={Uri.EscapeDataString(stateB.Id)}", new()
         {
             ["_handler"] = "change-email",
+            ["userId"] = stateB.Id,
+            ["Input.UserId"] = stateB.Id,
             ["Input.NewEmail"] = newEmailA,
         }))
         {
@@ -204,6 +168,8 @@ public sealed class AccountIsolationTests : IAsyncLifetime
 
         var changeLinkA = mail.LastChangeLink;
         Assert.NotNull(changeLinkA);
+        Assert.Contains(stateA.Id, changeLinkA!.Query);
+        Assert.DoesNotContain(stateB.Id, changeLinkA.Query);
 
         using (var crossAccountGet = await clientB.GetAsync(changeLinkA.PathAndQuery))
         {
@@ -224,9 +190,9 @@ public sealed class AccountIsolationTests : IAsyncLifetime
 
         var stateAAfterCrossAttempt = await GetAccountByIdAsync(host.Services, stateA.Id);
         var stateBAfterCrossAttempt = await GetAccountByIdAsync(host.Services, stateB.Id);
-        Assert.True(stateAAfterCrossAttempt == stateA with { PhoneNumber = updatedPhoneA },
+        Assert.True(stateAAfterCrossAttempt == stateA,
             "Account A email changed after Account B attempted cross-account confirmation.");
-        Assert.True(stateBAfterCrossAttempt == stateB with { PhoneNumber = phoneB },
+        Assert.True(stateBAfterCrossAttempt == stateB,
             "Account B changed after cross-account email-change attempt.");
 
         // Account A can still confirm its own link, preserving its stable ID and permanent alias.
@@ -245,10 +211,9 @@ public sealed class AccountIsolationTests : IAsyncLifetime
             {
                 Email = newEmailA,
                 NormalizedEmail = newEmailA.ToUpperInvariant(),
-                PhoneNumber = updatedPhoneA,
             },
             "Account A did not preserve stable ID and alias across owner-confirmed email change.");
-        Assert.True(stateBAfterOwnerConfirm == stateB with { PhoneNumber = phoneB },
+        Assert.True(stateBAfterOwnerConfirm == stateB,
             "Account B changed after Account A confirmed its email change.");
 
         // Current-session logout boundary: logging out Account A leaves Account B signed in.
@@ -274,8 +239,9 @@ public sealed class AccountIsolationTests : IAsyncLifetime
         {
             Assert.Equal(HttpStatusCode.OK, manageBStillActive.StatusCode);
             var html = await manageBStillActive.Content.ReadAsStringAsync();
-            Assert.Contains(phoneB, html);
-            Assert.DoesNotContain(updatedPhoneA, html);
+            Assert.Contains(stateB.Alias!, html);
+            Assert.DoesNotContain(stateA.Alias!, html);
+            Assert.DoesNotContain("Input.PhoneNumber", html);
         }
     }
 
@@ -352,9 +318,7 @@ public sealed class AccountIsolationTests : IAsyncLifetime
     private static async Task AssertOwnerOnlyReadsAsync(
         HttpClient ownerClient,
         AccountState owner,
-        string ownerPhone,
-        AccountState other,
-        string otherPhone)
+        AccountState other)
     {
         using (var auth = await ownerClient.GetAsync("/auth"))
         {
@@ -369,9 +333,8 @@ public sealed class AccountIsolationTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.OK, manage.StatusCode);
             var html = await manage.Content.ReadAsStringAsync();
             Assert.Contains(owner.Alias!, html);
-            Assert.Contains(ownerPhone, html);
             Assert.DoesNotContain(other.Alias!, html);
-            Assert.DoesNotContain(otherPhone, html);
+            Assert.DoesNotContain("Input.PhoneNumber", html);
         }
 
         using (var emailPage = await ownerClient.GetAsync("/Account/Manage/Email"))
@@ -388,10 +351,8 @@ public sealed class AccountIsolationTests : IAsyncLifetime
             var json = await download.Content.ReadAsStringAsync();
             Assert.Contains(owner.Alias!, json);
             Assert.Contains(owner.Email!, json);
-            Assert.Contains(ownerPhone, json);
             Assert.DoesNotContain(other.Alias!, json);
             Assert.DoesNotContain(other.Email!, json);
-            Assert.DoesNotContain(otherPhone, json);
         }
     }
 

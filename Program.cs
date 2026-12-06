@@ -48,6 +48,7 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
 builder.Services.AddSingleton<IEmailSender<ApplicationUser>, MailpitEmailSender>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ConfirmationSendCooldown>();
+builder.Services.AddScoped<AccountConfirmationService>();
 builder.Services.AddScoped<AccountRegistration>();
 builder.Services.AddScoped<AccountEmailChange>();
 builder.Services.AddScoped<WorkItemService>();

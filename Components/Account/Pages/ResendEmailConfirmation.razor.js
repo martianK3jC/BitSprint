@@ -36,7 +36,6 @@ if (!customElements.get('resend-cooldown')) {
         static observedAttributes = ['data-start-cooldown'];
 
         #button = null;
-        #countdown = null;
         #announcement = null;
         #form = null;
         #defaultLabel = null;
@@ -58,9 +57,15 @@ if (!customElements.get('resend-cooldown')) {
             this.#syncFromState(false);
         };
 
+        #onEnhancedLoad = () => {
+            this.#button = this.querySelector('[data-cooldown-button]');
+            this.#announcement = this.querySelector('[data-cooldown-announcement]');
+            this.#lastDisplayedSeconds = null;
+            this.#syncFromState(this.getAttribute('data-start-cooldown') === 'true');
+        };
+
         connectedCallback() {
             this.#button = this.querySelector('[data-cooldown-button]');
-            this.#countdown = this.querySelector('[data-cooldown-countdown]');
             this.#announcement = this.querySelector('[data-cooldown-announcement]');
             this.#form = this.#button?.form ?? this.closest('form');
             if (this.#defaultLabel === null) {
@@ -69,6 +74,7 @@ if (!customElements.get('resend-cooldown')) {
 
             this.#form?.addEventListener('submit', this.#onSubmit);
             window.addEventListener('pageshow', this.#onPageShow);
+            window.Blazor?.addEventListener?.('enhancedload', this.#onEnhancedLoad);
 
             this.#syncFromState(this.getAttribute('data-start-cooldown') === 'true');
         }
@@ -83,6 +89,7 @@ if (!customElements.get('resend-cooldown')) {
             this.#stopTimer();
             this.#form?.removeEventListener('submit', this.#onSubmit);
             window.removeEventListener('pageshow', this.#onPageShow);
+            window.Blazor?.removeEventListener?.('enhancedload', this.#onEnhancedLoad);
         }
 
         #durationSeconds() {
@@ -157,7 +164,9 @@ if (!customElements.get('resend-cooldown')) {
 
         #render() {
             const remaining = this.#remainingSeconds();
-            if (remaining === this.#lastDisplayedSeconds) {
+            const expectedLabel = remaining > 0 ? `${this.#defaultLabel} in ${remaining}s` : this.#defaultLabel;
+            const buttonInSync = !this.#button || (this.#button.disabled === (remaining > 0) && this.#button.textContent === expectedLabel);
+            if (remaining === this.#lastDisplayedSeconds && buttonInSync) {
                 if (remaining <= 0) {
                     this.#stopTimer();
                 }
@@ -168,13 +177,7 @@ if (!customElements.get('resend-cooldown')) {
             if (remaining > 0) {
                 if (this.#button) {
                     this.#button.disabled = true;
-                    this.#button.textContent = `${this.#defaultLabel} (${remaining}s)`;
-                }
-                if (this.#countdown) {
-                    this.#countdown.hidden = false;
-                    this.#countdown.textContent = remaining === 1
-                        ? 'Wait 1 second before requesting another confirmation link.'
-                        : `Wait ${remaining} seconds before requesting another confirmation link.`;
+                    this.#button.textContent = `${this.#defaultLabel} in ${remaining}s`;
                 }
                 return remaining;
             }
@@ -185,10 +188,6 @@ if (!customElements.get('resend-cooldown')) {
             if (this.#button) {
                 this.#button.disabled = false;
                 this.#button.textContent = this.#defaultLabel;
-            }
-            if (this.#countdown) {
-                this.#countdown.hidden = true;
-                this.#countdown.textContent = '';
             }
             if (this.#wasActive) {
                 this.#wasActive = false;

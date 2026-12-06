@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BitSprint.Components.Account;
 using BitSprint.Data;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -512,8 +513,8 @@ public sealed class AccountRequestOfflineTests
             Assert.Contains("data-duration-seconds=\"60\"", initialControl);
             Assert.DoesNotContain("data-start-cooldown", initialControl);
             Assert.Contains("data-cooldown-button", initialControl);
-            Assert.Contains("aria-describedby=\"resend-cooldown-countdown\"", initialControl);
-            Assert.Contains("id=\"resend-cooldown-countdown\"", initialControl);
+            Assert.DoesNotContain("data-cooldown-countdown", initialControl);
+            Assert.DoesNotContain("resend-cooldown-countdown", initialControl);
             Assert.Contains("role=\"status\"", initialControl);
             Assert.Contains("aria-live=\"polite\"", initialControl);
             Assert.DoesNotContain("disabled", initialControl);
@@ -529,6 +530,7 @@ public sealed class AccountRequestOfflineTests
             var postedControl = ExtractResendCooldownElement(body);
             Assert.Contains("data-duration-seconds=\"60\"", postedControl);
             Assert.Contains("data-start-cooldown=\"true\"", postedControl);
+            Assert.Contains("data-enhance=\"false\"", body);
             Assert.DoesNotContain("disabled", postedControl);
             Assert.DoesNotContain("43", postedControl);
 
@@ -1205,7 +1207,8 @@ public sealed class AccountRequestOfflineTests
         var fixture = new AccountFixture();
         fixture.User.EmailConfirmed = true;
         fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
-        await using var app = new OfflineApp(account: fixture);
+        var sender = new OfflineEmailSender(true);
+        await using var app = new OfflineApp(sender, account: fixture);
         using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
 
         using var login = await PostAsync(client, "/Account/Login", new()
@@ -1218,7 +1221,7 @@ public sealed class AccountRequestOfflineTests
         foreach (var (path, form) in new (string, Dictionary<string, string>)[]
         {
             ("/Account/Logout", new() { ["returnUrl"] = "" }),
-            ("/Account/Manage", new() { ["_handler"] = "profile", ["Input.PhoneNumber"] = "555-0199" }),
+            ("/Account/Manage/Email", new() { ["_handler"] = "change-email", ["Input.NewEmail"] = "cross@example.invalid" }),
             ("/Account/Manage/DownloadPersonalData", new()),
             ("/Account/PasskeyCreationOptions", new()),
         })
@@ -1234,17 +1237,23 @@ public sealed class AccountRequestOfflineTests
         using var stillSignedIn = await client.GetAsync("/auth");
         Assert.Equal(HttpStatusCode.OK, stillSignedIn.StatusCode);
 
-        // Caller-supplied identifiers cannot redirect profile updates away from the authenticated subject.
-        using var profileUpdate = await PostAsync(client, "/Account/Manage?userId=other-account-id", new()
+        // Caller-supplied identifiers cannot redirect profile or email-change updates away from the authenticated subject.
+        using var manageGet = await client.GetAsync($"/Account/Manage?userId=other-account-id");
+        Assert.Equal(HttpStatusCode.OK, manageGet.StatusCode);
+        var manageHtml = await manageGet.Content.ReadAsStringAsync();
+        Assert.Contains(fixture.User.UserName!, manageHtml);
+        Assert.DoesNotContain("Input.PhoneNumber", manageHtml);
+
+        using var changeEmailAttempt = await PostAsync(client, "/Account/Manage/Email?userId=other-account-id", new()
         {
-            ["_handler"] = "profile",
+            ["_handler"] = "change-email",
             ["userId"] = "other-account-id",
             ["Input.UserId"] = "other-account-id",
-            ["Input.PhoneNumber"] = "555-0142",
+            ["Input.NewEmail"] = "renamed@example.invalid",
         });
-        Assert.Equal(HttpStatusCode.Redirect, profileUpdate.StatusCode);
-        Assert.Equal("555-0142", fixture.User.PhoneNumber);
-        Assert.Equal(1, fixture.Updates);
+        Assert.Equal(HttpStatusCode.OK, changeEmailAttempt.StatusCode);
+        Assert.Contains("Confirmation link to change email sent.", await changeEmailAttempt.Content.ReadAsStringAsync());
+        Assert.Contains(fixture.User.Id, sender.LastConfirmationLink ?? "");
 
         // Same-origin Logout with non-local returnUrl must not throw 500 or redirect off-site, and must end the session.
         using var logout = await PostAsync(client, "/Account/Logout", new() { ["returnUrl"] = "//evil.example/steal" });
@@ -1639,6 +1648,141 @@ public sealed class AccountRequestOfflineTests
         }
     }
 
+    [Fact]
+    public async Task RegisterPageOmitsSubtitleAndResendLinkAndRendersPasswordChecklist()
+    {
+        await using var app = new OfflineApp();
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+        var html = await client.GetStringAsync("/Account/Register");
+
+        Assert.Contains("<h1>Register</h1>", html);
+        Assert.DoesNotContain("Create a new account.", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Account/ResendEmailConfirmation", html, StringComparison.Ordinal);
+        Assert.Contains("data-password-checklist", html);
+        Assert.Contains("data-rule=\"length\"", html);
+        Assert.Contains("data-rule=\"upper\"", html);
+        Assert.Contains("data-rule=\"lower\"", html);
+        Assert.Contains("data-rule=\"digit\"", html);
+        Assert.Contains("data-rule=\"nonAlphanumeric\"", html);
+        Assert.Contains("Components/Account/Pages/Register.", html);
+    }
+
+    [Fact]
+    public async Task RegisterConfirmationSupportsOneClickResendWithCooldownAndTabSync()
+    {
+        var fixture = new AccountFixture();
+        fixture.User.Email = "seeded@example.invalid";
+        fixture.User.NormalizedEmail = "SEEDED@EXAMPLE.INVALID";
+        fixture.User.UserName = "Seeded_1";
+        fixture.User.NormalizedUserName = "SEEDED_1";
+        var sender = new OfflineEmailSender(true);
+        var clock = new TestClock();
+        await using var app = new OfflineApp(sender, fixture, clock);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+
+        using var registerResponse = await PostAsync(client, "/Account/Register", new()
+        {
+            ["_handler"] = "register",
+            ["Input.Email"] = "student@example.invalid",
+            ["Input.UserName"] = "Student_1",
+            ["Input.Password"] = AccountFixture.Password,
+            ["Input.ConfirmPassword"] = AccountFixture.Password,
+        });
+        Assert.Equal(HttpStatusCode.OK, registerResponse.StatusCode);
+        Assert.Equal(1, sender.Attempts);
+
+        var confirmationHtml = await registerResponse.Content.ReadAsStringAsync();
+        Assert.Contains("resend-from-confirmation", confirmationHtml);
+        Assert.Matches(@"<form(?=[^>]*\bdata-enhance=""false"")(?=[^>]*\bmethod=""post"")[^>]*>", confirmationHtml);
+        Assert.Contains("data-start-cooldown=\"true\"", confirmationHtml);
+        Assert.Contains("data-confirmation-sync", confirmationHtml);
+        Assert.Contains("Continue to Login", confirmationHtml);
+        Assert.DoesNotContain("student@example.invalid", confirmationHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("data-cooldown-countdown", confirmationHtml);
+
+        var tokenMatch = Regex.Match(confirmationHtml, "name=\"ResendInput\\.Token\"[^>]*value=\"(?<val>[^\"]+)\"");
+        Assert.True(tokenMatch.Success, "Expected protected ResendInput.Token hidden field on RegisterConfirmation.");
+        var protectedToken = WebUtility.HtmlDecode(tokenMatch.Groups["val"].Value);
+
+        // Within cooldown window, one-click resend still shows neutral response without sending mail
+        using var rapidResend = await PostAsync(client, "/Account/RegisterConfirmation", new()
+        {
+            ["_handler"] = "resend-from-confirmation",
+            ["ResendInput.Token"] = protectedToken,
+        });
+        Assert.Equal(HttpStatusCode.OK, rapidResend.StatusCode);
+        Assert.Equal(1, sender.Attempts);
+        var rapidHtml = await rapidResend.Content.ReadAsStringAsync();
+        Assert.Contains("If your account needs confirmation, check your email for a confirmation link.", rapidHtml);
+
+        // After 60 seconds, one-click resend delivers a second link without re-asking for email
+        clock.Advance(TimeSpan.FromSeconds(60));
+        using var allowedResend = await PostAsync(client, "/Account/RegisterConfirmation", new()
+        {
+            ["_handler"] = "resend-from-confirmation",
+            ["ResendInput.Token"] = protectedToken,
+        });
+        Assert.Equal(HttpStatusCode.OK, allowedResend.StatusCode);
+        Assert.Equal(2, sender.Attempts);
+        Assert.Contains("If your account needs confirmation, check your email for a confirmation link.",
+            await allowedResend.Content.ReadAsStringAsync());
+
+        // Tampered token never leaks user state and still stays neutral
+        using var tamperedResend = await PostAsync(client, "/Account/RegisterConfirmation", new()
+        {
+            ["_handler"] = "resend-from-confirmation",
+            ["ResendInput.Token"] = "tampered-token",
+        });
+        Assert.Equal(HttpStatusCode.OK, tamperedResend.StatusCode);
+        Assert.Equal(2, sender.Attempts);
+        Assert.Contains("If your account needs confirmation, check your email for a confirmation link.",
+            await tamperedResend.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task ConfirmEmailIncludesContinueToLoginAndTabSyncSignal()
+    {
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin) });
+        string confirmPath;
+        using (var scope = app.Services.CreateScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
+            var token = await users.GenerateEmailConfirmationTokenAsync(fixture.User);
+            confirmPath = QueryHelpers.AddQueryString("/Account/ConfirmEmail", new Dictionary<string, string?>
+            {
+                ["userId"] = fixture.User.Id,
+                ["code"] = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(token)),
+            });
+        }
+
+        var body = await client.GetStringAsync(confirmPath);
+        Assert.Contains("<h1>Account confirmed</h1>", body);
+        Assert.Contains("href=\"Account/Login\"", body);
+        Assert.Contains("Continue to Login", body);
+        Assert.Contains("data-confirm-broadcast=\"true\"", body);
+        Assert.Contains("Components/Account/Pages/ConfirmEmail.", body);
+    }
+
+    [Fact]
+    public async Task ChangePasswordIncludesForgotPasswordLinkAndManageIndexOmitsPhoneNumber()
+    {
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(account: fixture);
+        using var client = await SignInForManageEmailAsync(app, fixture);
+
+        var changePasswordHtml = await client.GetStringAsync("/Account/Manage/ChangePassword");
+        Assert.Contains("href=\"Account/ForgotPassword\"", changePasswordHtml);
+        Assert.Contains("Forgot your password?", changePasswordHtml);
+
+        var profileHtml = await client.GetStringAsync("/Account/Manage");
+        Assert.Contains(fixture.User.UserName!, profileHtml);
+        Assert.DoesNotContain("Phone number", profileHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Input.PhoneNumber", profileHtml, StringComparison.Ordinal);
+    }
+
     private static Task<HttpResponseMessage> SubmitManageVerificationAsync(HttpClient client) =>
         PostAsync(client, "/Account/Manage/Email", new()
         {
@@ -1868,6 +2012,11 @@ public sealed class AccountRequestOfflineTests
             if (account?.HideUserOnIdLookup == true)
             {
                 return Task.FromResult<ApplicationUser?>(null);
+            }
+
+            if (account?.CreatedUser?.Id == userId)
+            {
+                return Task.FromResult<ApplicationUser?>(account.CreatedUser);
             }
 
             var user = account?.User;

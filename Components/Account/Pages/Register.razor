@@ -9,6 +9,7 @@
 
 @inject UserManager<ApplicationUser> UserManager
 @inject AccountRegistration Registration
+@inject AccountConfirmationService ConfirmationService
 @inject IEmailSender<ApplicationUser> EmailSender
 @inject ConfirmationSendCooldown ConfirmationCooldown
 @inject ILogger<Register> Logger
@@ -22,10 +23,12 @@
 <div class="row">
     <div class="col-lg-6">
         <StatusMessage Message="@Message" />
+        @if (!string.IsNullOrEmpty(Message) && Message.Contains("Resend email confirmation", StringComparison.Ordinal))
+        {
+            <p class="mb-3"><a href="Account/ResendEmailConfirmation">Resend email confirmation</a></p>
+        }
         <EditForm Model="Input" Context="editContext" method="post" OnValidSubmit="RegisterUser" FormName="register">
             <DataAnnotationsValidator />
-            <h2>Create a new account.</h2>
-            <hr />
             <div role="alert" aria-atomic="true">
                 <ValidationSummary class="text-danger" />
             </div>
@@ -49,6 +52,15 @@
                 <label for="Input.Password">
                     <DisplayName For="() => Input.Password" />
                 </label>
+                <password-checklist data-password-checklist data-input-id="Input.Password" class="d-block mt-2 small">
+                    <ul class="list-unstyled mb-0">
+                        <li data-rule="length" data-met="false" class="text-muted"><span data-rule-icon aria-hidden="true">○</span> At least 6 characters</li>
+                        <li data-rule="upper" data-met="false" class="text-muted"><span data-rule-icon aria-hidden="true">○</span> At least one uppercase letter (A–Z)</li>
+                        <li data-rule="lower" data-met="false" class="text-muted"><span data-rule-icon aria-hidden="true">○</span> At least one lowercase letter (a–z)</li>
+                        <li data-rule="digit" data-met="false" class="text-muted"><span data-rule-icon aria-hidden="true">○</span> At least one digit (0–9)</li>
+                        <li data-rule="nonAlphanumeric" data-met="false" class="text-muted"><span data-rule-icon aria-hidden="true">○</span> At least one special character (non-alphanumeric)</li>
+                    </ul>
+                </password-checklist>
                 <ValidationMessage For="() => Input.Password" class="text-danger" />
             </div>
             <div class="form-floating mb-3">
@@ -63,7 +75,6 @@
             <p>You can’t change your username after registration.</p>
             <button type="submit" class="w-100 btn btn-lg btn-primary">Register</button>
         </EditForm>
-        <p class="mt-3"><a href="Account/ResendEmailConfirmation">Resend email confirmation</a></p>
     </div>
 </div>
 
@@ -72,6 +83,9 @@
 
     [SupplyParameterFromTempData(Name = RegisterConfirmation.LinkSentMessageKey)]
     private string? LinkSentMessage { get; set; }
+
+    [SupplyParameterFromTempData(Name = RegisterConfirmation.ResendTokenKey)]
+    private string? PendingResendToken { get; set; }
 
     [SupplyParameterFromForm]
     private InputModel Input { get; set; } = default!;
@@ -83,6 +97,7 @@
     {
         Input ??= new();
         LinkSentMessage = null;
+        PendingResendToken = null;
     }
 
     private async Task RegisterUser()
@@ -119,6 +134,7 @@
         }
 
         LinkSentMessage = "Confirmation link sent. Check your email to finish signing up.";
+        PendingResendToken = ConfirmationService.ProtectResendSubject(userId);
         RedirectManager.RedirectTo("Account/RegisterConfirmation");
     }
 

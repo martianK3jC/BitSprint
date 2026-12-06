@@ -1,23 +1,103 @@
 @page "/Account/RegisterConfirmation"
 
+@using Microsoft.AspNetCore.Identity
+@using BitSprint.Data
+@using Npgsql
+
+@inject UserManager<ApplicationUser> UserManager
+@inject AccountConfirmationService ConfirmationService
+@inject NavigationManager NavigationManager
+
 <PageTitle>Register confirmation</PageTitle>
 
 <h1>Email confirmation</h1>
 
 <StatusMessage Message="@message" />
-<p><a href="Account/ResendEmailConfirmation">Resend email confirmation</a></p>
+
+@if (!string.IsNullOrEmpty(pendingResendToken))
+{
+    <div data-resend-confirmation-form>
+        <EditForm Model="ResendInput" FormName="resend-from-confirmation" OnValidSubmit="ResendFromConfirmationAsync" method="post" data-enhance="false">
+            <input type="hidden" name="ResendInput.Token" value="@pendingResendToken" />
+            <resend-cooldown data-duration-seconds="@ConfirmationSendCooldown.CooldownSeconds"
+                             data-start-cooldown="@(startCooldown ? "true" : null)">
+                <button type="submit"
+                        class="btn btn-primary"
+                        data-cooldown-button>
+                    Resend
+                </button>
+                <p class="visually-hidden"
+                   role="status"
+                   aria-live="polite"
+                   aria-atomic="true"
+                   data-cooldown-announcement></p>
+            </resend-cooldown>
+        </EditForm>
+    </div>
+}
+else
+{
+    <p><a href="Account/ResendEmailConfirmation">Resend email confirmation</a></p>
+}
+
+<register-confirmation-sync data-confirmation-sync class="d-block mt-3">
+    <p data-confirmation-sync-status class="text-muted">Waiting for you to confirm your email in the link we sent.</p>
+    <p><a href="Account/Login" class="btn btn-outline-primary" data-confirmation-login-link>Continue to Login</a></p>
+</register-confirmation-sync>
 
 @code {
     internal const string LinkSentMessageKey = "Identity.RegistrationLinkSent";
+    internal const string ResendTokenKey = "Identity.RegistrationResendToken";
 
     private string? message;
+    private string? pendingResendToken;
+    private bool startCooldown;
 
     [SupplyParameterFromTempData(Name = LinkSentMessageKey)]
     private string? LinkSentMessage { get; set; }
 
+    [SupplyParameterFromTempData(Name = ResendTokenKey)]
+    private string? PendingResendToken { get; set; }
+
+    [SupplyParameterFromForm(FormName = "resend-from-confirmation")]
+    private ResendInputModel ResendInput { get; set; } = default!;
+
     protected override void OnInitialized()
     {
+        ResendInput ??= new();
         message = LinkSentMessage;
+        pendingResendToken = PendingResendToken ?? (string.IsNullOrWhiteSpace(ResendInput.Token) ? null : ResendInput.Token);
+        startCooldown = !string.IsNullOrEmpty(LinkSentMessage) && !string.IsNullOrEmpty(pendingResendToken);
         LinkSentMessage = null;
+        PendingResendToken = null;
+    }
+
+    private async Task ResendFromConfirmationAsync()
+    {
+        message = "If your account needs confirmation, check your email for a confirmation link.";
+        startCooldown = true;
+
+        if (!ConfirmationService.TryUnprotectResendSubject(ResendInput.Token, out var userId))
+        {
+            return;
+        }
+
+        try
+        {
+            var user = await UserManager.FindByIdAsync(userId);
+            await ConfirmationService.TrySendNeutralResendAsync(
+                user,
+                NavigationManager.ToAbsoluteUri("Account/ConfirmEmail").AbsoluteUri);
+        }
+        catch (NpgsqlException)
+        {
+            startCooldown = false;
+            message = "Error: Could not request a confirmation link right now. Please try again later.";
+        }
+    }
+
+    private sealed class ResendInputModel
+    {
+        public string? Token { get; set; }
     }
 }
