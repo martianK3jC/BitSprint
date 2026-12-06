@@ -1,0 +1,13 @@
+@page "/app"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize]
+@inject NavigationManager NavigationManager
+
+<PageTitle>Workspace — BitSprint</PageTitle>
+
+@code {
+    protected override void OnInitialized()
+    {
+        NavigationManager.NavigateTo("/app/work-items", replace: true);
+    }
+}

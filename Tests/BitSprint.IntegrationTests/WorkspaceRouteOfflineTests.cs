@@ -1,0 +1,283 @@
+using System.Net;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using BitSprint.Data;
+using BitSprint.Models;
+using BitSprint.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace BitSprint.IntegrationTests;
+
+public sealed class WorkspaceRouteOfflineTests
+{
+    [Theory]
+    [InlineData("/app")]
+    [InlineData("/app/work-items")]
+    [InlineData("/app/work-items/11111111-1111-1111-1111-111111111111")]
+    [InlineData("/app/work-items/not-a-guid")]
+    [InlineData("/auth")]
+    public async Task AnonymousRequestsToProtectedRoutesRedirectToLogin(string path)
+    {
+        await using var factory = new WorkspaceOfflineFactory();
+        using var client = factory.CreateNoRedirectClient();
+
+        using var response = await client.GetAsync(path);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.NotNull(response.Headers.Location);
+        Assert.StartsWith("/Account/Login", response.Headers.Location!.PathAndQuery, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task PublicLandingUsesMudBlazorWithoutBootstrapAndExposesNoProtectedData()
+    {
+        await using var factory = new WorkspaceOfflineFactory();
+        using var client = factory.CreateNoRedirectClient();
+
+        using var response = await client.GetAsync("/");
+        var html = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Matches(@"<link[^>]+href=""[^""]*MudBlazor\.min(\.[A-Za-z0-9_-]+)?\.css""", html);
+        Assert.Matches(@"<script[^>]+src=""[^""]*MudBlazor\.min(\.[A-Za-z0-9_-]+)?\.js""", html);
+        Assert.DoesNotMatch(@"<link[^>]+href=""[^""]*bootstrap\.min(\.[A-Za-z0-9_-]+)?\.css""", html);
+        Assert.Contains("BitSprint", html, StringComparison.Ordinal);
+        Assert.Contains("/Account/Login", html, StringComparison.Ordinal);
+        Assert.Contains("/Account/Register", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("Hello, world!", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AccountLoginPreservesStaticSsrBootstrapBoundaryWithoutMudBlazorScript()
+    {
+        await using var factory = new WorkspaceOfflineFactory();
+        using var client = factory.CreateNoRedirectClient();
+
+        using var response = await client.GetAsync("/Account/Login");
+        var html = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Matches(@"<link[^>]+href=""[^""]*bootstrap\.min(\.[A-Za-z0-9_-]+)?\.css""", html);
+        Assert.DoesNotMatch(@"<script[^>]+src=""[^""]*MudBlazor\.min(\.[A-Za-z0-9_-]+)?\.js""", html);
+        Assert.DoesNotMatch(@"<link[^>]+href=""[^""]*MudBlazor\.min(\.[A-Za-z0-9_-]+)?\.css""", html);
+        Assert.DoesNotContain("href=\"counter\"", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("href=\"weather\"", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("href=\"app/work-items\"", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Matches(@"<a(?=[^>]*\bclass=""navbar-brand"")(?=[^>]*\bhref(?:="""")?)(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
+        Assert.Matches(@"<a(?=[^>]*\bclass=""nav-link"")(?=[^>]*\bhref(?:="""")?)(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
+        Assert.Matches(@"<a(?=[^>]*\bhref=""app/work-items"")(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
+        Assert.Matches(@"<a(?=[^>]*\bhref=""auth"")(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
+        Assert.DoesNotContain("learn.microsoft.com/aspnet/core/", html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SignedInRoutesIsolateWorkItemsAndReturnIdenticalHttp404ForCrossUserMissingAndMalformedIds()
+    {
+        const string ownerA = "route-owner-a";
+        const string ownerB = "route-owner-b";
+
+        await using var store = await WorkItemServiceOfflineTests.InMemoryWorkItemStore.CreateAsync(ownerA, ownerB);
+        var service = new WorkItemService(store, new TestClock(), NullLogger<WorkItemService>.Instance);
+        var createdA = await service.CreateAsync(ownerA, new WorkItemInput("Owner A Secret Capstone", WorkItemType.Project, "Only A should see this", new DateOnly(2026, 12, 11)));
+        var createdB = await service.CreateAsync(ownerB, new WorkItemInput("Owner B Lab Work", WorkItemType.Assignment, "Only B should see this", null));
+        Assert.True(createdA.Succeeded);
+        Assert.True(createdB.Succeeded);
+
+        await using var factory = new WorkspaceOfflineFactory(services =>
+        {
+            services.RemoveAll<IDbContextFactory<PostgresIdentityDbContext>>();
+            services.AddSingleton<IDbContextFactory<PostgresIdentityDbContext>>(store);
+            services.AddAuthentication(options =>
+            {
+                options.DefaultAuthenticateScheme = TestHeaderAuthHandler.SchemeName;
+                options.DefaultChallengeScheme = TestHeaderAuthHandler.SchemeName;
+            })
+            .AddScheme<AuthenticationSchemeOptions, TestHeaderAuthHandler>(TestHeaderAuthHandler.SchemeName, _ => { });
+        });
+
+        using var clientA = factory.CreateAuthenticatedClient(ownerA, "student_a");
+        using var clientB = factory.CreateAuthenticatedClient(ownerB, "student_b");
+
+        // /app redirects signed-in user to /app/work-items
+        using var appRedirect = await clientA.GetAsync("/app");
+        Assert.Equal(HttpStatusCode.Redirect, appRedirect.StatusCode);
+        Assert.Equal("/app/work-items", appRedirect.Headers.Location?.AbsolutePath);
+
+        // /auth preserves Feature 001 route and inherits MudBlazor shell
+        using var authPage = await clientA.GetAsync("/auth");
+        var authHtml = await authPage.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, authPage.StatusCode);
+        Assert.Contains("student_a", authHtml, StringComparison.Ordinal);
+        Assert.Matches(@"<link[^>]+href=""[^""]*MudBlazor\.min(\.[A-Za-z0-9_-]+)?\.css""", authHtml);
+
+        // Owner A sees only A's items on list and detail, and WorkspaceLayout renders Logout POST form with antiforgery token
+        using var listA = await clientA.GetAsync("/app/work-items");
+        var listAHtml = await listA.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, listA.StatusCode);
+        Assert.Contains("Owner A Secret Capstone", listAHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("Owner B Lab Work", listAHtml, StringComparison.Ordinal);
+        Assert.Matches(@"<form[^>]+action=""Account/Logout""[^>]+method=""post""[^>]+data-enhance=""false""", listAHtml);
+        Assert.Contains("name=\"__RequestVerificationToken\"", listAHtml, StringComparison.Ordinal);
+
+        // Delete a second item owned by B to verify already-deleted HTTP 404 parity from the same session
+        var deletedB = await service.CreateAsync(ownerB, new WorkItemInput("Deleted Item B", WorkItemType.Assignment, null, null));
+        Assert.True(deletedB.Succeeded);
+        Assert.True((await service.DeleteAsync(ownerB, deletedB.Value!.Id)).Succeeded);
+
+        using var detailA = await clientA.GetAsync($"/app/work-items/{createdA.Value!.Id}");
+        var detailAHtml = await detailA.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, detailA.StatusCode);
+        Assert.Contains("Owner A Secret Capstone", detailAHtml, StringComparison.Ordinal);
+        Assert.Contains("Only A should see this", detailAHtml, StringComparison.Ordinal);
+
+        // Owner B requesting A's ID, a nonexistent GUID, an already-deleted ID, and a malformed ID all return identical HTTP 404 without leaking A's details
+        var missingGuid = Guid.NewGuid();
+        string? baselineNotFoundBody = null;
+        foreach (var path in new[]
+        {
+            $"/app/work-items/{createdA.Value.Id}",
+            $"/app/work-items/{missingGuid}",
+            $"/app/work-items/{deletedB.Value.Id}",
+            "/app/work-items/not-a-guid",
+        })
+        {
+            using var deniedResponse = await clientB.GetAsync(path);
+            var deniedHtml = await deniedResponse.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.NotFound, deniedResponse.StatusCode);
+            Assert.Contains("Not Found", deniedHtml, StringComparison.Ordinal);
+            Assert.DoesNotContain("Owner A Secret Capstone", deniedHtml, StringComparison.Ordinal);
+            Assert.DoesNotContain("Only A should see this", deniedHtml, StringComparison.Ordinal);
+            var normalizedDeniedHtml = System.Text.RegularExpressions.Regex.Replace(
+                deniedHtml,
+                @"<!--Blazor.*?-->",
+                "<!--Blazor:<descriptor>-->");
+            normalizedDeniedHtml = System.Text.RegularExpressions.Regex.Replace(
+                normalizedDeniedHtml,
+                @"(<input[^>]*name=""__RequestVerificationToken""[^>]*\bvalue="")[^""]*("")",
+                "$1<token>$2");
+            baselineNotFoundBody ??= normalizedDeniedHtml;
+            Assert.Equal(baselineNotFoundBody, normalizedDeniedHtml);
+        }
+    }
+
+    [Fact]
+    public async Task SignedInRoutesShowRecoverableErrorWithoutLeakingSecretsWhenStorageFails()
+    {
+        const string ownerA = "route-outage-owner";
+        var faultingFactory = new WorkItemServiceOfflineTests.FaultingDbContextFactory(() =>
+            new Npgsql.NpgsqlException("Host=secret-db.internal;Password=super-secret-db-pass"));
+
+        await using var factory = new WorkspaceOfflineFactory(services =>
+        {
+            services.RemoveAll<IDbContextFactory<PostgresIdentityDbContext>>();
+            services.AddSingleton<IDbContextFactory<PostgresIdentityDbContext>>(faultingFactory);
+            services.AddAuthentication(options =>
+            {
+                options.DefaultAuthenticateScheme = TestHeaderAuthHandler.SchemeName;
+                options.DefaultChallengeScheme = TestHeaderAuthHandler.SchemeName;
+            })
+            .AddScheme<AuthenticationSchemeOptions, TestHeaderAuthHandler>(TestHeaderAuthHandler.SchemeName, _ => { });
+        });
+
+        using var client = factory.CreateAuthenticatedClient(ownerA, "outage_user");
+
+        foreach (var path in new[] { "/app/work-items", $"/app/work-items/{Guid.NewGuid()}" })
+        {
+            using var response = await client.GetAsync(path);
+            var html = await response.Content.ReadAsStringAsync();
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Contains("could not reach the database", html, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Your workspace is empty", html, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("secret-db.internal", html, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("super-secret-db-pass", html, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private sealed class TestHeaderAuthHandler(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        public const string SchemeName = "TestWorkspaceAuth";
+        public const string UserIdHeader = "X-Test-UserId";
+        public const string UserNameHeader = "X-Test-UserName";
+
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            if (!Request.Headers.TryGetValue(UserIdHeader, out var userIdValues)
+                || string.IsNullOrWhiteSpace(userIdValues.ToString()))
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+
+            var userId = userIdValues.ToString();
+            var userName = Request.Headers.TryGetValue(UserNameHeader, out var nameValues)
+                ? nameValues.ToString()
+                : userId;
+
+            var identity = new ClaimsIdentity(
+                [
+                    new Claim(ClaimTypes.NameIdentifier, userId),
+                    new Claim(ClaimTypes.Name, userName),
+                ],
+                SchemeName);
+            var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName);
+            return Task.FromResult(AuthenticateResult.Success(ticket));
+        }
+    }
+
+    internal sealed class WorkspaceOfflineFactory : WebApplicationFactory<Program>
+    {
+        private readonly Action<Microsoft.Extensions.DependencyInjection.IServiceCollection>? configureTestServices;
+
+        public WorkspaceOfflineFactory(
+            Action<Microsoft.Extensions.DependencyInjection.IServiceCollection>? configureTestServices = null)
+        {
+            this.configureTestServices = configureTestServices;
+        }
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            builder.UseEnvironment(Environments.Development);
+            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(
+                new Dictionary<string, string?>
+                {
+                    ["ConnectionStrings:BitSprintPostgres"] =
+                        "Host=bitsprint-offline.invalid;Port=5432;Database=offline;Username=offline;Password=offline;" +
+                        "SSL Mode=VerifyFull;Timeout=1;Command Timeout=1;Maximum Pool Size=1"
+                }));
+
+            if (configureTestServices is not null)
+            {
+                builder.ConfigureServices(configureTestServices);
+            }
+        }
+
+        public HttpClient CreateNoRedirectClient() => CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"),
+            AllowAutoRedirect = false,
+        });
+
+        public HttpClient CreateAuthenticatedClient(string userId, string userName)
+        {
+            var client = CreateNoRedirectClient();
+            client.DefaultRequestHeaders.Add(TestHeaderAuthHandler.UserIdHeader, userId);
+            client.DefaultRequestHeaders.Add(TestHeaderAuthHandler.UserNameHeader, userName);
+            return client;
+        }
+    }
+}

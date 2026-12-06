@@ -1,4 +1,6 @@
-﻿<!DOCTYPE html>
+﻿@using Microsoft.AspNetCore.Antiforgery
+@inject IAntiforgery Antiforgery
+<!DOCTYPE html>
 <html lang="en">
 
 <head>
@@ -6,7 +8,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <BasePath />
     <ResourcePreloader />
-    <link rel="stylesheet" href="@Assets["lib/bootstrap/dist/css/bootstrap.min.css"]" />
+    @if (IsInteractiveRoute)
+    {
+        <link rel="stylesheet" href="@Assets["_content/MudBlazor/MudBlazor.min.css"]" />
+    }
+    else
+    {
+        <link rel="stylesheet" href="@Assets["lib/bootstrap/dist/css/bootstrap.min.css"]" />
+        <link rel="stylesheet" href="@Assets["account-ssr.css"]" />
+    }
     <link rel="stylesheet" href="@Assets["app.css"]" />
     <link rel="stylesheet" href="@Assets["BitSprint.styles.css"]" />
     <ImportMap />
@@ -15,11 +25,20 @@
 </head>
 
 <body>
-    <Routes @rendermode="PageRenderMode" />
+    <CascadingValue Name="LogoutAntiforgeryToken" Value="@LogoutAntiforgeryToken">
+        <Routes @rendermode="PageRenderMode" />
+    </CascadingValue>
     <ReconnectModal />
     <script src="@Assets["_framework/blazor.web.js"]"></script>
-    <script src="@Assets["Components/Account/Shared/PasskeySubmit.razor.js"]" type="module"></script>
-    <script src="@Assets["Components/Account/Pages/ResendEmailConfirmation.razor.js"]" type="module"></script>
+    @if (IsInteractiveRoute)
+    {
+        <script src="@Assets["_content/MudBlazor/MudBlazor.min.js"]"></script>
+    }
+    else
+    {
+        <script src="@Assets["Components/Account/Shared/PasskeySubmit.razor.js"]" type="module"></script>
+        <script src="@Assets["Components/Account/Pages/ResendEmailConfirmation.razor.js"]" type="module"></script>
+    }
 </body>
 
 </html>
@@ -28,6 +47,13 @@
     [CascadingParameter]
     private HttpContext HttpContext { get; set; } = default!;
 
+    private bool IsInteractiveRoute => HttpContext.AcceptsInteractiveRouting();
+
     private IComponentRenderMode? PageRenderMode =>
-        HttpContext.AcceptsInteractiveRouting() ? InteractiveServer : null;
+        IsInteractiveRoute ? InteractiveServer : null;
+
+    private string? LogoutAntiforgeryToken =>
+        IsInteractiveRoute && HttpContext is not null
+            ? Antiforgery.GetAndStoreTokens(HttpContext).RequestToken
+            : null;
 }

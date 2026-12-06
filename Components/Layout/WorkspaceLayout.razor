@@ -1,0 +1,123 @@
+@inherits LayoutComponentBase
+
+<MudThemeProvider Theme="@_theme" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    <MudAppBar Elevation="1" Color="Color.Primary">
+        <MudIconButton Icon="@Icons.Material.Filled.Menu"
+                       Color="Color.Inherit"
+                       Edge="Edge.Start"
+                       aria-label="Toggle navigation menu"
+                       OnClick="ToggleDrawer" />
+        <MudLink Href="/" Color="Color.Inherit" Underline="Underline.None" Typo="Typo.h6" Class="ml-2 font-weight-bold">
+            BitSprint
+        </MudLink>
+        <MudSpacer />
+        <AuthorizeView>
+            <Authorized>
+                <MudText Typo="Typo.body2" Class="mr-3 d-none d-sm-inline">@context.User.Identity?.Name</MudText>
+                <MudButton Href="/Account/Manage" data-enhance-nav="false" Variant="Variant.Text" Color="Color.Inherit" Size="Size.Small">
+                    Account
+                </MudButton>
+            </Authorized>
+            <NotAuthorized>
+                <MudButton Href="/Account/Login" data-enhance-nav="false" Variant="Variant.Text" Color="Color.Inherit" Size="Size.Small">
+                    Sign In
+                </MudButton>
+                <MudButton Href="/Account/Register" data-enhance-nav="false" Variant="Variant.Outlined" Color="Color.Inherit" Size="Size.Small" Class="ml-2">
+                    Register
+                </MudButton>
+            </NotAuthorized>
+        </AuthorizeView>
+    </MudAppBar>
+
+    <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Elevation="1" Variant="DrawerVariant.Responsive">
+        <MudNavMenu Class="pt-2">
+            <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Home">
+                Home
+            </MudNavLink>
+            <AuthorizeView>
+                <Authorized>
+                    <MudNavLink Href="/app/work-items" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Filled.FolderCopy">
+                        Work Items
+                    </MudNavLink>
+                    <MudDivider Class="my-2" />
+                    <MudNavLink Href="/Account/Manage" ForceLoad="true" Icon="@Icons.Material.Filled.ManageAccounts">
+                        Account (@context.User.Identity?.Name)
+                    </MudNavLink>
+                    <form action="Account/Logout" method="post" data-enhance="false" class="px-2 py-1">
+                        @if (!string.IsNullOrEmpty(LogoutAntiforgeryToken))
+                        {
+                            <input type="hidden" name="__RequestVerificationToken" value="@LogoutAntiforgeryToken" />
+                        }
+                        else
+                        {
+                            <AntiforgeryToken />
+                        }
+                        <input type="hidden" name="returnUrl" value="" />
+                        <button type="submit" class="workspace-logout-btn">
+                            <MudIcon Icon="@Icons.Material.Filled.Logout" Size="Size.Small" Class="mr-3" />
+                            <span>Sign Out</span>
+                        </button>
+                    </form>
+                </Authorized>
+                <NotAuthorized>
+                    <MudDivider Class="my-2" />
+                    <MudNavLink Href="/Account/Login" ForceLoad="true" Icon="@Icons.Material.Filled.Login">
+                        Sign In
+                    </MudNavLink>
+                    <MudNavLink Href="/Account/Register" ForceLoad="true" Icon="@Icons.Material.Filled.PersonAdd">
+                        Register
+                    </MudNavLink>
+                </NotAuthorized>
+            </AuthorizeView>
+        </MudNavMenu>
+    </MudDrawer>
+
+    <MudMainContent>
+        <MudContainer MaxWidth="MaxWidth.Large" Class="py-6 px-4">
+            @Body
+        </MudContainer>
+    </MudMainContent>
+</MudLayout>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>
+
+@code {
+    [CascadingParameter(Name = "LogoutAntiforgeryToken")]
+    private string? LogoutAntiforgeryToken { get; set; }
+
+    private bool _drawerOpen = true;
+
+    private static readonly MudTheme _theme = new()
+    {
+        PaletteLight = new PaletteLight
+        {
+            Primary = "#1E3A8A",
+            Secondary = "#0F766E",
+            Background = "#F8FAFC",
+            Surface = "#FFFFFF",
+            AppbarBackground = "#1E3A8A",
+            AppbarText = "#FFFFFF",
+            DrawerBackground = "#FFFFFF",
+            TextPrimary = "#0F172A",
+            TextSecondary = "#475569",
+        },
+        Typography = new Typography
+        {
+            Default = new DefaultTypography
+            {
+                FontFamily = ["Inter", "Roboto", "system-ui", "-apple-system", "Segoe UI", "Helvetica", "Arial", "sans-serif"]
+            }
+        }
+    };
+
+    private void ToggleDrawer() => _drawerOpen = !_drawerOpen;
+}

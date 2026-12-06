@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using BitSprint.Components;
 using BitSprint.Components.Account;
 using BitSprint.Data;
+using BitSprint.Services;
+using MudBlazor.Services;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -11,6 +13,7 @@ var builder = WebApplication.CreateBuilder(args);
 // Add services to the container.
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+builder.Services.AddMudServices();
 
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddScoped<IdentityRedirectManager>();
@@ -28,7 +31,9 @@ builder.Services.AddSingleton(services =>
 builder.Services.AddDbContext<PostgresIdentityDbContext>((services, options) => options
     .UseNpgsql(services.GetRequiredService<NpgsqlDataSource>(), postgres =>
         postgres.MigrationsHistoryTable("__EFMigrationsHistory", PostgresIdentityDbContext.Schema))
-    .EnableSensitiveDataLogging(false));
+    .EnableSensitiveDataLogging(false),
+    optionsLifetime: ServiceLifetime.Singleton);
+builder.Services.AddDbContextFactory<PostgresIdentityDbContext>();
 
 builder.Services.AddIdentityCore<ApplicationUser>(options =>
     {
@@ -45,6 +50,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ConfirmationSendCooldown>();
 builder.Services.AddScoped<AccountRegistration>();
 builder.Services.AddScoped<AccountEmailChange>();
+builder.Services.AddScoped<WorkItemService>();
 
 var app = builder.Build();
 // Validate configuration before serving requests. Creating the data source opens no connections.

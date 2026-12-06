@@ -17,7 +17,7 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261203120902_MakeNormalizedEmailUnique";
+    public override string LastMigrationId => "20261206104422_AddWorkItems";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -93,6 +93,54 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                     .HasDatabaseName("UserNameIndex");
 
                 b.ToTable("AspNetUsers", "bitsprint");
+            });
+
+        modelBuilder.Entity("BitSprint.Models.WorkItem", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset>("CreatedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Description")
+                    .HasMaxLength(1000)
+                    .HasColumnType("character varying(1000)");
+
+                b.Property<DateOnly?>("DueDate")
+                    .HasColumnType("date");
+
+                b.Property<string>("OwnerId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Title")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<string>("Type")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<DateTimeOffset>("UpdatedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OwnerId", "CreatedAtUtc")
+                    .HasDatabaseName("IX_WorkItems_OwnerId_CreatedAtUtc");
+
+                b.ToTable("WorkItems", "bitsprint", t =>
+                    {
+                        t.HasCheckConstraint("CK_WorkItems_Description_NotBlank", "\"Description\" IS NULL OR btrim(\"Description\") <> ''");
+
+                        t.HasCheckConstraint("CK_WorkItems_Title_NotBlank", "btrim(\"Title\") <> ''");
+
+                        t.HasCheckConstraint("CK_WorkItems_Type_Valid", "\"Type\" IN ('Project', 'Assignment')");
+                    });
             });
 
         modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole", b =>
@@ -280,6 +328,15 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("UserId", "LoginProvider", "Name");
 
                 b.ToTable("AspNetUserTokens", "bitsprint");
+            });
+
+        modelBuilder.Entity("BitSprint.Models.WorkItem", b =>
+            {
+                b.HasOne("BitSprint.Data.ApplicationUser", null)
+                    .WithMany()
+                    .HasForeignKey("OwnerId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
             });
 
         modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>

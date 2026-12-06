@@ -1,0 +1,327 @@
+@page "/app/work-items"
+@using System.Security.Claims
+@using BitSprint.Components.Shared
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize]
+@implements IDisposable
+@inject WorkItemService WorkItemService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<PageTitle>Work Items — BitSprint</PageTitle>
+
+<MudStack Spacing="4">
+    <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="flex-wrap gap-3">
+        <div>
+            <MudText Typo="Typo.h4" HtmlTag="h1">Work Items</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                Organize your Projects and Assignments in one private workspace.
+            </MudText>
+        </div>
+        <MudButton Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Add"
+                   OnClick="OpenCreateDialogAsync">
+            New Work Item
+        </MudButton>
+    </MudStack>
+
+    <MudStack Row="true" Spacing="2" Class="flex-wrap" aria-label="Filter work items by type">
+        <MudButton Variant="@(_selectedType is null ? Variant.Filled : Variant.Outlined)"
+                   Color="Color.Primary"
+                   Size="Size.Small"
+                   aria-pressed="@(_selectedType is null ? "true" : "false")"
+                   OnClick="@(() => SetFilterAsync(null))">
+            All
+        </MudButton>
+        <MudButton Variant="@(_selectedType == WorkItemType.Project ? Variant.Filled : Variant.Outlined)"
+                   Color="Color.Primary"
+                   Size="Size.Small"
+                   aria-pressed="@(_selectedType == WorkItemType.Project ? "true" : "false")"
+                   OnClick="@(() => SetFilterAsync(WorkItemType.Project))">
+            Projects
+        </MudButton>
+        <MudButton Variant="@(_selectedType == WorkItemType.Assignment ? Variant.Filled : Variant.Outlined)"
+                   Color="Color.Primary"
+                   Size="Size.Small"
+                   aria-pressed="@(_selectedType == WorkItemType.Assignment ? "true" : "false")"
+                   OnClick="@(() => SetFilterAsync(WorkItemType.Assignment))">
+            Assignments
+        </MudButton>
+    </MudStack>
+
+    @if (_isLoading)
+    {
+        <MudPaper Elevation="0" Outlined="true" Class="pa-6">
+            <MudStack Spacing="2">
+                <MudProgressLinear Color="Color.Primary" Indeterminate="true" />
+                <MudText Typo="Typo.body2" Color="Color.Secondary">Loading your work items...</MudText>
+            </MudStack>
+        </MudPaper>
+    }
+    else if (!string.IsNullOrWhiteSpace(_loadError))
+    {
+        <MudAlert Severity="Severity.Error" Variant="Variant.Outlined">
+            <MudStack Spacing="2" AlignItems="AlignItems.Start">
+                <MudText Typo="Typo.body1">@_loadError</MudText>
+                <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small" OnClick="LoadAsync">
+                    Retry
+                </MudButton>
+            </MudStack>
+        </MudAlert>
+    }
+    else if (_items.Count == 0 && _selectedType is null)
+    {
+        <MudPaper Elevation="0" Outlined="true" Class="pa-8 text-center">
+            <MudStack Spacing="3" AlignItems="AlignItems.Center">
+                <MudIcon Icon="@Icons.Material.Outlined.FolderOpen" Size="Size.Large" Color="Color.Primary" />
+                <MudText Typo="Typo.h6">Your workspace is empty</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    Create a Project or Assignment to start organizing deadlines and upcoming work.
+                </MudText>
+                <MudButton Variant="Variant.Filled"
+                           Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Add"
+                           OnClick="OpenCreateDialogAsync">
+                    Create Work Item
+                </MudButton>
+            </MudStack>
+        </MudPaper>
+    }
+    else if (_items.Count == 0 && _selectedType is not null)
+    {
+        <MudPaper Elevation="0" Outlined="true" Class="pa-8 text-center">
+            <MudStack Spacing="3" AlignItems="AlignItems.Center">
+                <MudIcon Icon="@Icons.Material.Outlined.FilterAltOff" Size="Size.Large" Color="Color.Secondary" />
+                <MudText Typo="Typo.h6">No @(_selectedType == WorkItemType.Project ? "Projects" : "Assignments") yet</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    Switch back to All or create a new @_selectedType.ToString().
+                </MudText>
+                <MudStack Row="true" Spacing="2" Class="flex-wrap justify-center">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@(() => SetFilterAsync(null))">
+                        Show All
+                    </MudButton>
+                    <MudButton Variant="Variant.Filled"
+                               Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.Add"
+                               OnClick="OpenCreateDialogAsync">
+                        New Work Item
+                    </MudButton>
+                </MudStack>
+            </MudStack>
+        </MudPaper>
+    }
+    else
+    {
+        <MudGrid Spacing="3">
+            @foreach (var item in _items)
+            {
+                <MudItem xs="12" md="6">
+                    <MudCard Outlined="true" Elevation="0" Class="h-100 d-flex flex-column">
+                        <MudCardContent Class="flex-grow-1">
+                            <MudStack Spacing="2">
+                                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Start" Spacing="2">
+                                    <MudLink Href="@($"/app/work-items/{item.Id}")" Typo="Typo.h6" Underline="Underline.Hover">
+                                        @item.Title
+                                    </MudLink>
+                                    <MudChip T="string"
+                                             Size="Size.Small"
+                                             Color="@(item.Type == WorkItemType.Project ? Color.Primary : Color.Secondary)"
+                                             Variant="Variant.Outlined">
+                                        @item.Type
+                                    </MudChip>
+                                </MudStack>
+
+                                @if (item.DueDate.HasValue)
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        Due @item.DueDate.Value.ToString("yyyy-MM-dd")
+                                    </MudText>
+                                }
+
+                                @if (!string.IsNullOrWhiteSpace(item.Description))
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Secondary" Style="white-space: pre-wrap; overflow-wrap: anywhere;">
+                                        @item.Description
+                                    </MudText>
+                                }
+                            </MudStack>
+                        </MudCardContent>
+                        <MudCardActions Class="px-4 pb-3 pt-0">
+                            <MudButton Href="@($"/app/work-items/{item.Id}")" Variant="Variant.Text" Color="Color.Primary" Size="Size.Small">
+                                Open
+                            </MudButton>
+                            <MudButton Variant="Variant.Text" Color="Color.Default" Size="Size.Small" OnClick="@(() => OpenEditDialogAsync(item))">
+                                Edit
+                            </MudButton>
+                            <MudSpacer />
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" OnClick="@(() => ConfirmAndDeleteAsync(item))">
+                                Delete
+                            </MudButton>
+                        </MudCardActions>
+                    </MudCard>
+                </MudItem>
+            }
+        </MudGrid>
+    }
+</MudStack>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationStateTask { get; set; } = default!;
+
+    private readonly List<WorkItemSummary> _items = [];
+    private WorkItemType? _selectedType;
+    private bool _isLoading = true;
+    private string? _loadError;
+    private int _loadVersion;
+    private CancellationTokenSource? _loadCts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task<string?> GetCurrentOwnerIdAsync()
+    {
+        var authState = await AuthenticationStateTask;
+        return authState.User.FindFirstValue(ClaimTypes.NameIdentifier);
+    }
+
+    private async Task SetFilterAsync(WorkItemType? type)
+    {
+        if (_selectedType == type && _loadError is null)
+        {
+            return;
+        }
+
+        _selectedType = type;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var version = ++_loadVersion;
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _loadCts = cts;
+
+        _isLoading = true;
+        _loadError = null;
+        try
+        {
+            var ownerId = await GetCurrentOwnerIdAsync();
+            var result = await WorkItemService.ListAsync(ownerId, _selectedType, cts.Token);
+            if (version != _loadVersion || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (result.Succeeded && result.Value is not null)
+            {
+                _items.Clear();
+                _items.AddRange(result.Value);
+            }
+            else
+            {
+                _loadError = result.ErrorMessage ?? "Could not load your work items. Please try again.";
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (version == _loadVersion)
+            {
+                _isLoading = false;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+    }
+
+    private async Task OpenCreateDialogAsync()
+    {
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseOnEscapeKey = true,
+        };
+
+        var dialog = await DialogService.ShowAsync<WorkItemFormDialog>("New Work Item", options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: WorkItemSummary created })
+        {
+            Snackbar.Add($"Created \"{created.Title}\".", Severity.Success);
+            await LoadAsync();
+        }
+    }
+
+    private async Task OpenEditDialogAsync(WorkItemSummary item)
+    {
+        var parameters = new DialogParameters<WorkItemFormDialog>
+        {
+            { x => x.ExistingItem, item },
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseOnEscapeKey = true,
+        };
+
+        var dialog = await DialogService.ShowAsync<WorkItemFormDialog>("Edit Work Item", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: WorkItemSummary updated })
+        {
+            Snackbar.Add($"Saved \"{updated.Title}\".", Severity.Success);
+            await LoadAsync();
+        }
+    }
+
+    private async Task ConfirmAndDeleteAsync(WorkItemSummary item)
+    {
+        var parameters = new DialogParameters<ConfirmDeleteDialog>
+        {
+            { x => x.Title, item.Title },
+            { x => x.Type, item.Type },
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.ExtraSmall,
+            FullWidth = true,
+            CloseOnEscapeKey = true,
+        };
+
+        var dialog = await DialogService.ShowAsync<ConfirmDeleteDialog>("Delete Work Item", parameters, options);
+        var confirmation = await dialog.Result;
+        if (confirmation is null || confirmation.Canceled)
+        {
+            return;
+        }
+
+        var ownerId = await GetCurrentOwnerIdAsync();
+        var deleteResult = await WorkItemService.DeleteAsync(ownerId, item.Id);
+        if (deleteResult.Succeeded)
+        {
+            Snackbar.Add($"Deleted \"{item.Title}\".", Severity.Success);
+            await LoadAsync();
+        }
+        else if (deleteResult.Status == WorkItemOperationStatus.NotFound)
+        {
+            Snackbar.Add("That work item could not be found. Refreshing your list.", Severity.Warning);
+            await LoadAsync();
+        }
+        else
+        {
+            Snackbar.Add(deleteResult.ErrorMessage ?? "Could not delete the work item. Please try again.", Severity.Error);
+        }
+    }
+}

@@ -1,7 +1,63 @@
 ﻿@page "/"
 
-<PageTitle>Home</PageTitle>
+<PageTitle>BitSprint — Student Work &amp; Milestone Tracker</PageTitle>
 
-<h1>Hello, world!</h1>
+<MudPaper Elevation="0" Outlined="true" Class="pa-6 pa-sm-8 mb-6">
+    <MudStack Spacing="4">
+        <MudText Typo="Typo.h3" GutterBottom="false">Organize coursework and projects with clarity.</MudText>
+        <MudText Typo="Typo.body1" Color="Color.Secondary">
+            BitSprint helps students break Projects and Assignments into manageable steps, keep deadlines visible,
+            and return to their private workspace from any device.
+        </MudText>
 
-Welcome to your new app.
+        <AuthorizeView>
+            <Authorized>
+                <MudStack Row="true" Spacing="2" Class="flex-wrap">
+                    <MudButton Href="/app/work-items" Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large" StartIcon="@Icons.Material.Filled.FolderOpen">
+                        Open Work Items
+                    </MudButton>
+                    <MudButton Href="/Account/Manage" data-enhance-nav="false" Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Large">
+                        Manage Account
+                    </MudButton>
+                </MudStack>
+            </Authorized>
+            <NotAuthorized>
+                <MudStack Row="true" Spacing="2" Class="flex-wrap">
+                    <MudButton Href="/Account/Login" data-enhance-nav="false" Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large" StartIcon="@Icons.Material.Filled.Login">
+                        Sign In
+                    </MudButton>
+                    <MudButton Href="/Account/Register" data-enhance-nav="false" Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Large" StartIcon="@Icons.Material.Filled.PersonAdd">
+                        Create Account
+                    </MudButton>
+                </MudStack>
+            </NotAuthorized>
+        </AuthorizeView>
+    </MudStack>
+</MudPaper>
+
+<MudGrid Spacing="3">
+    <MudItem xs="12" md="4">
+        <MudPaper Elevation="0" Outlined="true" Class="pa-5 h-100">
+            <MudText Typo="Typo.h6" GutterBottom="true">Projects &amp; Assignments</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                Group coursework and personal builds in one place, filter by type, and keep calendar due dates intact.
+            </MudText>
+        </MudPaper>
+    </MudItem>
+    <MudItem xs="12" md="4">
+        <MudPaper Elevation="0" Outlined="true" Class="pa-5 h-100">
+            <MudText Typo="Typo.h6" GutterBottom="true">Private by Default</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                Every workspace item is tied to your signed-in account on the server so your work stays private.
+            </MudText>
+        </MudPaper>
+    </MudItem>
+    <MudItem xs="12" md="4">
+        <MudPaper Elevation="0" Outlined="true" Class="pa-5 h-100">
+            <MudText Typo="Typo.h6" GutterBottom="true">Saved Automatically</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">
+                Edits persist to PostgreSQL before confirmation so your workspace survives refresh, sign-out, and restart.
+            </MudText>
+        </MudPaper>
+    </MudItem>
+</MudGrid>

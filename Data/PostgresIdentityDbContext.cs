@@ -1,3 +1,4 @@
+using BitSprint.Models;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 
@@ -8,6 +9,8 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
 {
     public const string Schema = "bitsprint";
 
+    public DbSet<WorkItem> WorkItems => Set<WorkItem>();
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
@@ -15,5 +18,50 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
         builder.Entity<ApplicationUser>()
             .HasIndex(user => user.NormalizedEmail)
             .IsUnique();
+
+        builder.Entity<WorkItem>(entity =>
+        {
+            entity.ToTable("WorkItems", table =>
+            {
+                table.HasCheckConstraint("CK_WorkItems_Title_NotBlank", "btrim(\"Title\") <> ''");
+                table.HasCheckConstraint("CK_WorkItems_Description_NotBlank", "\"Description\" IS NULL OR btrim(\"Description\") <> ''");
+                table.HasCheckConstraint("CK_WorkItems_Type_Valid", "\"Type\" IN ('Project', 'Assignment')");
+            });
+
+            entity.HasKey(item => item.Id);
+
+            entity.Property(item => item.OwnerId)
+                .IsRequired();
+
+            entity.Property(item => item.Title)
+                .HasMaxLength(100)
+                .IsRequired();
+
+            entity.Property(item => item.Type)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired();
+
+            entity.Property(item => item.Description)
+                .HasMaxLength(1000);
+
+            entity.Property(item => item.DueDate)
+                .HasColumnType("date");
+
+            entity.Property(item => item.CreatedAtUtc)
+                .IsRequired();
+
+            entity.Property(item => item.UpdatedAtUtc)
+                .IsRequired();
+
+            entity.HasOne<ApplicationUser>()
+                .WithMany()
+                .HasForeignKey(item => item.OwnerId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(item => new { item.OwnerId, item.CreatedAtUtc })
+                .HasDatabaseName("IX_WorkItems_OwnerId_CreatedAtUtc");
+        });
     }
 }
