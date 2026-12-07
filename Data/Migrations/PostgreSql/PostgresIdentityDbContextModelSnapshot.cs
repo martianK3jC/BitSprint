@@ -17,7 +17,7 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206104422_AddWorkItems";
+    public override string LastMigrationId => "20261207031219_AddTaskItems";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -93,6 +93,68 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                     .HasDatabaseName("UserNameIndex");
 
                 b.ToTable("AspNetUsers", "bitsprint");
+            });
+
+        modelBuilder.Entity("BitSprint.Models.TaskItem", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset?>("CompletedAtUtc")
+                    .IsConcurrencyToken()
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset>("CreatedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Description")
+                    .HasMaxLength(1000)
+                    .HasColumnType("character varying(1000)");
+
+                b.Property<DateOnly?>("DueDate")
+                    .HasColumnType("date");
+
+                b.Property<string>("Priority")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<string>("Status")
+                    .IsConcurrencyToken()
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<string>("Title")
+                    .IsRequired()
+                    .HasMaxLength(120)
+                    .HasColumnType("character varying(120)");
+
+                b.Property<DateTimeOffset>("UpdatedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<Guid>("WorkItemId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("DueDate")
+                    .HasDatabaseName("IX_TaskItems_DueDate");
+
+                b.HasIndex("WorkItemId", "Status")
+                    .HasDatabaseName("IX_TaskItems_WorkItemId_Status");
+
+                b.ToTable("TaskItems", "bitsprint", t =>
+                    {
+                        t.HasCheckConstraint("CK_TaskItems_Description_NotBlank", "\"Description\" IS NULL OR btrim(\"Description\") <> ''");
+
+                        t.HasCheckConstraint("CK_TaskItems_Priority_Valid", "\"Priority\" IN ('Low', 'Medium', 'High')");
+
+                        t.HasCheckConstraint("CK_TaskItems_Status_Valid", "\"Status\" IN ('ToDo', 'InProgress', 'Done')");
+
+                        t.HasCheckConstraint("CK_TaskItems_Title_NotBlank", "btrim(\"Title\") <> ''");
+                    });
             });
 
         modelBuilder.Entity("BitSprint.Models.WorkItem", b =>
@@ -330,6 +392,17 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("AspNetUserTokens", "bitsprint");
             });
 
+        modelBuilder.Entity("BitSprint.Models.TaskItem", b =>
+            {
+                b.HasOne("BitSprint.Models.WorkItem", "WorkItem")
+                    .WithMany("TaskItems")
+                    .HasForeignKey("WorkItemId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("WorkItem");
+            });
+
         modelBuilder.Entity("BitSprint.Models.WorkItem", b =>
             {
                 b.HasOne("BitSprint.Data.ApplicationUser", null)
@@ -397,6 +470,11 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                     .HasForeignKey("UserId")
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
+            });
+
+        modelBuilder.Entity("BitSprint.Models.WorkItem", b =>
+            {
+                b.Navigation("TaskItems");
             });
 #pragma warning restore 612, 618
     }

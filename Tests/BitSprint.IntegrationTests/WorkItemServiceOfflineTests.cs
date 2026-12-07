@@ -262,6 +262,39 @@ public sealed class WorkItemServiceOfflineTests
     }
 
     [Fact]
+    public async Task ListAsyncPopulatesOwnerScopedTaskProgressForProjectsOnlyAndLeavesAssignmentsNull()
+    {
+        await using var store = await InMemoryWorkItemStore.CreateAsync(OwnerA, OwnerB);
+        var clock = new TestClock();
+        var workItems = new WorkItemService(store, clock, NullLogger<WorkItemService>.Instance);
+        var tasks = new TaskItemService(store, clock, NullLogger<TaskItemService>.Instance);
+
+        var projectA = (await workItems.CreateAsync(OwnerA, new WorkItemInput("Project A", WorkItemType.Project, null, null))).Value!;
+        var assignmentA = (await workItems.CreateAsync(OwnerA, new WorkItemInput("Assignment A", WorkItemType.Assignment, null, null))).Value!;
+        var projectB = (await workItems.CreateAsync(OwnerB, new WorkItemInput("Project B", WorkItemType.Project, null, null))).Value!;
+
+        Assert.True((await tasks.CreateAsync(OwnerA, projectA.Id, new TaskItemInput("T1", WorkTaskStatus.Done))).Succeeded);
+        Assert.True((await tasks.CreateAsync(OwnerA, projectA.Id, new TaskItemInput("T2", WorkTaskStatus.ToDo))).Succeeded);
+        Assert.True((await tasks.CreateAsync(OwnerA, projectA.Id, new TaskItemInput("T3", WorkTaskStatus.ToDo))).Succeeded);
+        Assert.True((await tasks.CreateAsync(OwnerA, projectA.Id, new TaskItemInput("T4", WorkTaskStatus.InProgress))).Succeeded);
+        Assert.True((await tasks.CreateAsync(OwnerB, projectB.Id, new TaskItemInput("B1", WorkTaskStatus.Done))).Succeeded);
+
+        var listA = await workItems.ListAsync(OwnerA);
+        Assert.True(listA.Succeeded);
+
+        var projectSummaryA = Assert.Single(listA.Value!, item => item.Id == projectA.Id);
+        Assert.Equal(new ProjectTaskProgress(4, 1, 25, "In Progress"), projectSummaryA.TaskProgress);
+
+        var assignmentSummaryA = Assert.Single(listA.Value!, item => item.Id == assignmentA.Id);
+        Assert.Null(assignmentSummaryA.TaskProgress);
+
+        var listB = await workItems.ListAsync(OwnerB);
+        Assert.True(listB.Succeeded);
+        var projectSummaryB = Assert.Single(listB.Value!, item => item.Id == projectB.Id);
+        Assert.Equal(new ProjectTaskProgress(1, 1, 100, "Completed"), projectSummaryB.TaskProgress);
+    }
+
+    [Fact]
     public async Task StorageOutageReturnsRecoverableStorageUnavailableWithoutLeakingSecrets()
     {
         var faultingFactory = new FaultingDbContextFactory(() =>
@@ -366,12 +399,27 @@ public sealed class WorkItemServiceOfflineTests
                 }
             }
 
+            var taskItemEntity = builder.Entity<TaskItem>().Metadata;
+            foreach (var constraint in taskItemEntity.GetCheckConstraints().ToList())
+            {
+                if (constraint.Name is not null)
+                {
+                    taskItemEntity.RemoveCheckConstraint(constraint.Name);
+                }
+            }
+
             var utcTicksConverter = new ValueConverter<DateTimeOffset, long>(
                 v => v.UtcTicks,
                 v => new DateTimeOffset(v, TimeSpan.Zero));
+            var nullableUtcTicksConverter = new ValueConverter<DateTimeOffset?, long?>(
+                v => v.HasValue ? v.Value.UtcTicks : null,
+                v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null);
 
             builder.Entity<WorkItem>().Property(w => w.CreatedAtUtc).HasConversion(utcTicksConverter);
             builder.Entity<WorkItem>().Property(w => w.UpdatedAtUtc).HasConversion(utcTicksConverter);
+            builder.Entity<TaskItem>().Property(t => t.CompletedAtUtc).HasConversion(nullableUtcTicksConverter);
+            builder.Entity<TaskItem>().Property(t => t.CreatedAtUtc).HasConversion(utcTicksConverter);
+            builder.Entity<TaskItem>().Property(t => t.UpdatedAtUtc).HasConversion(utcTicksConverter);
         }
     }
 
@@ -384,7 +432,7 @@ public sealed class WorkItemServiceOfflineTests
             Task.FromException<PostgresIdentityDbContext>(exceptionFactory());
     }
 
-    private sealed class InterceptingDbContextFactory(
+    internal sealed class InterceptingDbContextFactory(
         InMemoryWorkItemStore innerStore,
         Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
         : IDbContextFactory<PostgresIdentityDbContext>
@@ -395,7 +443,7 @@ public sealed class WorkItemServiceOfflineTests
             Task.FromResult(CreateDbContext());
     }
 
-    private sealed class ThrowOnSaveInterceptor(Func<Exception> exceptionFactory)
+    internal sealed class ThrowOnSaveInterceptor(Func<Exception> exceptionFactory)
         : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
     {
         public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(

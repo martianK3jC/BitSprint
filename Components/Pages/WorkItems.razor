@@ -139,6 +139,24 @@
                                     </MudText>
                                 }
 
+                                @if (item.Type == WorkItemType.Project && item.TaskProgress is not null)
+                                {
+                                    <MudStack Spacing="1">
+                                        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="flex-wrap gap-1">
+                                            <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                                @item.TaskProgress.DoneCount/@item.TaskProgress.TotalCount tasks (@item.TaskProgress.PercentComplete%)
+                                            </MudText>
+                                            <MudText Typo="Typo.caption" Color="Color.Primary">
+                                                @item.TaskProgress.DerivedStatus
+                                            </MudText>
+                                        </MudStack>
+                                        <MudProgressLinear Value="@item.TaskProgress.PercentComplete"
+                                                           Color="@(item.TaskProgress.PercentComplete == 100 ? Color.Success : Color.Primary)"
+                                                           Rounded="true"
+                                                           Size="Size.Small" />
+                                    </MudStack>
+                                }
+
                                 @if (!string.IsNullOrWhiteSpace(item.Description))
                                 {
                                     <MudText Typo="Typo.body2" Color="Color.Secondary" Style="white-space: pre-wrap; overflow-wrap: anywhere;">

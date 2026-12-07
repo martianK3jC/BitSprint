@@ -1,0 +1,327 @@
+@using System.Globalization
+@using System.Security.Claims
+@inject TaskItemService TaskItemService
+@inject TimeProvider TimeProvider
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(IsEditMode ? "Edit Task" : "Create Task")</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudForm @ref="_form">
+            <MudStack Spacing="3">
+                @if (!string.IsNullOrWhiteSpace(_errorBanner))
+                {
+                    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true">
+                        @_errorBanner
+                    </MudAlert>
+                }
+
+                <MudTextField T="string"
+                              Label="Task Title"
+                              Variant="Variant.Outlined"
+                              Required="true"
+                              RequiredError="Task title is required."
+                              Immediate="true"
+                              Counter="@TaskItemValidator.MaxTitleLength"
+                              Validation="@(new Func<string?, string?>(ValidateTitle))"
+                              Value="@_title"
+                              ValueChanged="OnTitleChanged"
+                              Disabled="_isSaving" />
+
+                <MudGrid Spacing="2">
+                    <MudItem xs="12" sm="6">
+                        <MudSelect T="WorkTaskStatus"
+                                   Label="Status"
+                                   Variant="Variant.Outlined"
+                                   Required="true"
+                                   Validation="@(new Func<WorkTaskStatus, string?>(ValidateStatus))"
+                                   Value="@_status"
+                                   ValueChanged="OnStatusChanged"
+                                   Disabled="_isSaving">
+                            <MudSelectItem Value="WorkTaskStatus.ToDo">To Do</MudSelectItem>
+                            <MudSelectItem Value="WorkTaskStatus.InProgress">In Progress</MudSelectItem>
+                            <MudSelectItem Value="WorkTaskStatus.Done">Done</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudSelect T="WorkTaskPriority"
+                                   Label="Priority"
+                                   Variant="Variant.Outlined"
+                                   Required="true"
+                                   Validation="@(new Func<WorkTaskPriority, string?>(ValidatePriority))"
+                                   Value="@_priority"
+                                   ValueChanged="OnPriorityChanged"
+                                   Disabled="_isSaving">
+                            <MudSelectItem Value="WorkTaskPriority.Low">Low</MudSelectItem>
+                            <MudSelectItem Value="WorkTaskPriority.Medium">Medium</MudSelectItem>
+                            <MudSelectItem Value="WorkTaskPriority.High">High</MudSelectItem>
+                        </MudSelect>
+                    </MudItem>
+                </MudGrid>
+
+                <MudTextField T="string"
+                              Label="Description (optional)"
+                              Variant="Variant.Outlined"
+                              Lines="4"
+                              Immediate="true"
+                              Counter="@TaskItemValidator.MaxDescriptionLength"
+                              Validation="@(new Func<string?, string?>(ValidateDescription))"
+                              Value="@_description"
+                              ValueChanged="OnDescriptionChanged"
+                              Disabled="_isSaving" />
+
+                <MudDatePicker @ref="_dueDatePicker"
+                               Label="Due Date (optional)"
+                               Variant="Variant.Outlined"
+                               Editable="true"
+                               ImmediateText="true"
+                               Clearable="true"
+                               DateFormat="yyyy-MM-dd"
+                               Placeholder="yyyy-MM-dd"
+                               IsDateDisabledFunc="IsPastDateDisabled"
+                               PickerOpened="OnDatePickerOpened"
+                               PickerClosed="OnDatePickerClosed"
+                               Validation="@(new Func<DateTime?, string?>(ValidateDueDate))"
+                               TextChanged="OnDueDateTextChanged"
+                               @bind-Date="_dueDateValue"
+                               Disabled="_isSaving" />
+            </MudStack>
+        </MudForm>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Variant="Variant.Text" Disabled="_isSaving">
+            Cancel
+        </MudButton>
+        <MudButton OnClick="SubmitAsync" Variant="Variant.Filled" Color="Color.Primary" Disabled="_isSaving">
+            @(_isSaving ? "Saving..." : (IsEditMode ? "Save Changes" : "Create Task"))
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationStateTask { get; set; } = default!;
+
+    [Parameter]
+    public Guid WorkItemId { get; set; }
+
+    [Parameter]
+    public TaskItemSummary? ExistingTask { get; set; }
+
+    private MudForm? _form;
+    private MudDatePicker? _dueDatePicker;
+    private string _title = string.Empty;
+    private WorkTaskStatus _status = WorkTaskStatus.ToDo;
+    private WorkTaskPriority _priority = WorkTaskPriority.Medium;
+    private string? _description;
+    private DateTime? _dueDateValue;
+    private string? _dueDateText;
+    private bool _isSaving;
+    private string? _errorBanner;
+    private Dictionary<string, string> _fieldErrors = new(StringComparer.Ordinal);
+    private DateOnly _manilaToday;
+    private bool _isDatePickerOpen;
+
+    private bool IsEditMode => ExistingTask is not null;
+
+    protected override void OnInitialized()
+    {
+        _manilaToday = TaskItemValidator.GetManilaToday(TimeProvider);
+        if (ExistingTask is not null)
+        {
+            _title = ExistingTask.Title;
+            _status = ExistingTask.Status;
+            _priority = ExistingTask.Priority;
+            _description = ExistingTask.Description;
+            _dueDateValue = ExistingTask.DueDate?.ToDateTime(TimeOnly.MinValue);
+            _dueDateText = ExistingTask.DueDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+    }
+
+    private bool IsPastDateDisabled(DateTime date) =>
+        _isDatePickerOpen &&
+        !TaskItemValidator.IsDueDateAllowedForPicker(DateOnly.FromDateTime(date), _manilaToday, ExistingTask?.DueDate);
+
+    private string? ValidateDueDate(DateTime? value)
+    {
+        if (!value.HasValue)
+        {
+            return null;
+        }
+
+        return TaskItemValidator.IsDueDateAllowedForPicker(DateOnly.FromDateTime(value.Value), _manilaToday, ExistingTask?.DueDate)
+            ? null
+            : "Due date cannot be in the past.";
+    }
+
+    private void OnTitleChanged(string value)
+    {
+        _title = value;
+        _fieldErrors.Remove(nameof(TaskItem.Title));
+    }
+
+    private void OnStatusChanged(WorkTaskStatus value)
+    {
+        _status = value;
+        _fieldErrors.Remove(nameof(TaskItem.Status));
+    }
+
+    private void OnPriorityChanged(WorkTaskPriority value)
+    {
+        _priority = value;
+        _fieldErrors.Remove(nameof(TaskItem.Priority));
+    }
+
+    private void OnDescriptionChanged(string? value)
+    {
+        _description = value;
+        _fieldErrors.Remove(nameof(TaskItem.Description));
+    }
+
+    private void OnDueDateTextChanged(string? value)
+    {
+        _dueDateText = value;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            _dueDateValue = null;
+        }
+
+        _errorBanner = null;
+    }
+
+    private void OnDatePickerOpened() => _isDatePickerOpen = true;
+
+    private void OnDatePickerClosed() => _isDatePickerOpen = false;
+
+    private string? ValidateTitle(string? value)
+    {
+        var trimmed = value?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0)
+        {
+            return "Task title is required.";
+        }
+
+        if (trimmed.Length > TaskItemValidator.MaxTitleLength)
+        {
+            return $"Task title must be {TaskItemValidator.MaxTitleLength} characters or fewer.";
+        }
+
+        return _fieldErrors.TryGetValue(nameof(TaskItem.Title), out var serverError) ? serverError : null;
+    }
+
+    private string? ValidateStatus(WorkTaskStatus value)
+    {
+        if (!Enum.IsDefined(value))
+        {
+            return "Choose To Do, In Progress, or Done.";
+        }
+
+        return _fieldErrors.TryGetValue(nameof(TaskItem.Status), out var serverError) ? serverError : null;
+    }
+
+    private string? ValidatePriority(WorkTaskPriority value)
+    {
+        if (!Enum.IsDefined(value))
+        {
+            return "Choose Low, Medium, or High priority.";
+        }
+
+        return _fieldErrors.TryGetValue(nameof(TaskItem.Priority), out var serverError) ? serverError : null;
+    }
+
+    private string? ValidateDescription(string? value)
+    {
+        if (value is not null && value.Trim().Length > TaskItemValidator.MaxDescriptionLength)
+        {
+            return $"Description must be {TaskItemValidator.MaxDescriptionLength:N0} characters or fewer.";
+        }
+
+        return _fieldErrors.TryGetValue(nameof(TaskItem.Description), out var serverError) ? serverError : null;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task SubmitAsync()
+    {
+        if (_isSaving)
+        {
+            return;
+        }
+
+        _errorBanner = null;
+        _fieldErrors.Clear();
+
+        if (_form is not null)
+        {
+            await _form.ValidateAsync();
+        }
+
+        if (!TaskItemValidator.TryParsePickerDueDate(_dueDateText, _manilaToday, ExistingTask?.DueDate, out var dueDate, out var dueDateError))
+        {
+            _errorBanner = dueDateError;
+            return;
+        }
+
+        if (_dueDatePicker?.HasErrors == true)
+        {
+            _errorBanner = ValidateDueDate(_dueDateValue)
+                ?? "Enter a valid due date in yyyy-MM-dd format or leave it blank.";
+            return;
+        }
+
+        if (_form is not null && !_form.IsValid)
+        {
+            return;
+        }
+
+        var authState = await AuthenticationStateTask;
+        var ownerId = authState.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(ownerId))
+        {
+            _errorBanner = "Your session is no longer active. Sign in again to save changes.";
+            return;
+        }
+
+        dueDate ??= _dueDateValue.HasValue
+            ? DateOnly.FromDateTime(_dueDateValue.Value)
+            : null;
+
+        var input = new TaskItemInput(_title, _status, _priority, _description, dueDate);
+
+        _isSaving = true;
+        try
+        {
+            var result = IsEditMode
+                ? await TaskItemService.UpdateAsync(ownerId, WorkItemId, ExistingTask!.Id, input)
+                : await TaskItemService.CreateAsync(ownerId, WorkItemId, input);
+
+            if (result.Succeeded && result.Value is not null)
+            {
+                MudDialog.Close(DialogResult.Ok(result.Value));
+                return;
+            }
+
+            if (result.ValidationErrors is not null && result.ValidationErrors.Count > 0)
+            {
+                _fieldErrors = new Dictionary<string, string>(result.ValidationErrors, StringComparer.Ordinal);
+                if (_form is not null)
+                {
+                    await _form.ValidateAsync();
+                }
+
+                _errorBanner = result.ErrorMessage ?? "Please review the highlighted fields.";
+                return;
+            }
+
+            _errorBanner = result.ErrorMessage ?? "Could not save your task. Please try again.";
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+}

@@ -1,3 +1,4 @@
+using System.Data;
 using BitSprint.Data;
 using BitSprint.Models;
 using Microsoft.EntityFrameworkCore;
@@ -54,6 +55,40 @@ public sealed class WorkItemService(
                     item.CreatedAtUtc,
                     item.UpdatedAtUtc))
                 .ToListAsync(cancellationToken);
+
+            var projectIds = items
+                .Where(item => item.Type == WorkItemType.Project)
+                .Select(item => item.Id)
+                .ToList();
+
+            if (projectIds.Count > 0)
+            {
+                var taskCounts = await db.TaskItems
+                    .AsNoTracking()
+                    .Where(t => projectIds.Contains(t.WorkItemId)
+                        && t.WorkItem.OwnerId == ownerId
+                        && t.WorkItem.Type == WorkItemType.Project)
+                    .GroupBy(t => t.WorkItemId)
+                    .Select(group => new
+                    {
+                        WorkItemId = group.Key,
+                        Total = group.Count(),
+                        Done = group.Count(t => t.Status == WorkTaskStatus.Done),
+                        InProgress = group.Count(t => t.Status == WorkTaskStatus.InProgress),
+                    })
+                    .ToDictionaryAsync(x => x.WorkItemId, cancellationToken);
+
+                for (var i = 0; i < items.Count; i++)
+                {
+                    if (items[i].Type == WorkItemType.Project)
+                    {
+                        var progress = taskCounts.TryGetValue(items[i].Id, out var counts)
+                            ? TaskItemValidator.ComputeProgress(counts.Total, counts.Done, counts.InProgress)
+                            : TaskItemValidator.ComputeProgress(0, 0, 0);
+                        items[i] = items[i] with { TaskProgress = progress };
+                    }
+                }
+            }
 
             return WorkItemResult<IReadOnlyList<WorkItemSummary>>.Ok(items);
         }
@@ -169,6 +204,8 @@ public sealed class WorkItemService(
         try
         {
             await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+            // Task creation also uses Serializable so it cannot commit across a Project-to-Assignment change.
+            await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             var entity = await db.WorkItems
                 .FirstOrDefaultAsync(w => w.Id == id && w.OwnerId == ownerId, cancellationToken);
 
@@ -178,6 +215,16 @@ public sealed class WorkItemService(
             }
 
             var normalized = validation.Normalized;
+            if (entity.Type == WorkItemType.Project && normalized.Type == WorkItemType.Assignment
+                && await db.TaskItems.AnyAsync(task => task.WorkItemId == id && task.WorkItem.OwnerId == ownerId
+                    && task.WorkItem.Type == WorkItemType.Project, cancellationToken))
+            {
+                return WorkItemResult<WorkItemSummary>.Invalid(new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [nameof(WorkItem.Type)] = "Remove this Project's tasks before changing it to an Assignment."
+                });
+            }
+
             entity.Title = normalized.Title;
             entity.Type = normalized.Type;
             entity.Description = normalized.Description;
@@ -185,9 +232,10 @@ public sealed class WorkItemService(
             entity.UpdatedAtUtc = timeProvider.GetUtcNow();
 
             await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
             return WorkItemResult<WorkItemSummary>.Ok(ToSummary(entity));
         }
-        catch (DbUpdateConcurrencyException)
+        catch (DbUpdateConcurrencyException exception) when (exception.InnerException is not PostgresException)
         {
             return WorkItemResult<WorkItemSummary>.Missing();
         }

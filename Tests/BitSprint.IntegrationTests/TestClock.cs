@@ -1,8 +1,8 @@
 namespace BitSprint.IntegrationTests;
 
-internal sealed class TestClock : TimeProvider
+internal sealed class TestClock(DateTimeOffset? initialUtc = null) : TimeProvider
 {
-    private readonly DateTimeOffset origin = DateTimeOffset.UtcNow;
+    private readonly DateTimeOffset origin = initialUtc ?? DateTimeOffset.UtcNow;
     private long elapsedTicks;
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;

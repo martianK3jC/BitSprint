@@ -91,12 +91,19 @@
             </MudStack>
         </MudPaper>
 
-        <MudPaper Elevation="0" Outlined="true" Class="pa-5">
-            <MudText Typo="Typo.subtitle1" GutterBottom="true">Tasks &amp; Milestones</MudText>
-            <MudText Typo="Typo.body2" Color="Color.Secondary">
-                Task boards and milestone tracking for this work item will appear here in upcoming increments.
-            </MudText>
-        </MudPaper>
+        @if (_item.Type == WorkItemType.Project)
+        {
+            <TaskBoardPanel WorkItemId="_item.Id" />
+        }
+        else
+        {
+            <MudPaper Elevation="0" Outlined="true" Class="pa-5">
+                <MudText Typo="Typo.subtitle1" GutterBottom="true">Standalone Deliverable</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    Assignments are standalone deliverables without nested tasks. Track progress directly from this assignment's details and due date.
+                </MudText>
+            </MudPaper>
+        }
     }
 </MudStack>
 

@@ -15,7 +15,8 @@ public sealed record WorkItemSummary(
     string? Description,
     DateOnly? DueDate,
     DateTimeOffset CreatedAtUtc,
-    DateTimeOffset UpdatedAtUtc);
+    DateTimeOffset UpdatedAtUtc,
+    ProjectTaskProgress? TaskProgress = null);
 
 public enum WorkItemOperationStatus
 {

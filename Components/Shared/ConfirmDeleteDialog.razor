@@ -1,6 +1,6 @@
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">Delete @Type?</MudText>
+        <MudText Typo="Typo.h6">Delete @(ItemKindLabel ?? Type.ToString())?</MudText>
     </TitleContent>
     <DialogContent>
         <MudStack Spacing="2">
@@ -8,7 +8,7 @@
                 Are you sure you want to delete <strong>@Title</strong>?
             </MudText>
             <MudText Typo="Typo.body2" Color="Color.Secondary">
-                This permanently removes the work item and any tasks or milestones attached to it. This action cannot be undone.
+                @(WarningText ?? "This permanently removes the work item and any tasks or milestones attached to it. This action cannot be undone.")
             </MudText>
         </MudStack>
     </DialogContent>
@@ -31,6 +31,12 @@
 
     [Parameter]
     public WorkItemType Type { get; set; } = WorkItemType.Project;
+
+    [Parameter]
+    public string? ItemKindLabel { get; set; }
+
+    [Parameter]
+    public string? WarningText { get; set; }
 
     private void Cancel() => MudDialog.Cancel();
 

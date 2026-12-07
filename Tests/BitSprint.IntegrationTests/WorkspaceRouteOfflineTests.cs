@@ -206,7 +206,7 @@ public sealed class WorkspaceRouteOfflineTests
         }
     }
 
-    private sealed class TestHeaderAuthHandler(
+    internal sealed class TestHeaderAuthHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder)

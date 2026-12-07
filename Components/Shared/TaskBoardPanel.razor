@@ -1,0 +1,511 @@
+@using System.Security.Claims
+@implements IDisposable
+@inject TaskItemService TaskItemService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<MudPaper Elevation="0" Outlined="true" Class="pa-5" data-task-board="true">
+    <MudStack Spacing="4">
+        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="flex-wrap gap-3">
+            <MudStack Spacing="1">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+                    <MudText Typo="Typo.h5" HtmlTag="h2">Task Board</MudText>
+                    <MudChip T="string"
+                             Size="Size.Small"
+                             Color="@GetDerivedStatusColor(_progress.DerivedStatus)"
+                             Variant="Variant.Outlined">
+                        @_progress.DerivedStatus
+                    </MudChip>
+                </MudStack>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    @_progress.PercentComplete% · @_progress.DoneCount of @_progress.TotalCount tasks completed
+                </MudText>
+            </MudStack>
+
+            <MudButton Variant="Variant.Filled"
+                       Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Add"
+                       OnClick="OpenCreateDialogAsync"
+                       Disabled="_isLoading">
+                Create Task
+            </MudButton>
+        </MudStack>
+
+        <MudProgressLinear Value="@_progress.PercentComplete"
+                           Color="@(_progress.PercentComplete == 100 ? Color.Success : Color.Primary)"
+                           Rounded="true"
+                           Size="Size.Medium"
+                           aria-label="Project task completion progress" />
+
+        <MudGrid Spacing="2" Class="align-center">
+            <MudItem xs="12" sm="4">
+                <MudSelect T="WorkTaskStatus?"
+                           Label="Status Filter"
+                           Variant="Variant.Outlined"
+                           Dense="true"
+                           Value="_statusFilter"
+                           ValueChanged="OnStatusFilterChanged"
+                           Disabled="_isLoading">
+                    <MudSelectItem T="WorkTaskStatus?" Value="@((WorkTaskStatus?)null)">All Statuses</MudSelectItem>
+                    <MudSelectItem T="WorkTaskStatus?" Value="WorkTaskStatus.ToDo">To Do</MudSelectItem>
+                    <MudSelectItem T="WorkTaskStatus?" Value="WorkTaskStatus.InProgress">In Progress</MudSelectItem>
+                    <MudSelectItem T="WorkTaskStatus?" Value="WorkTaskStatus.Done">Done</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="WorkTaskPriority?"
+                           Label="Priority Filter"
+                           Variant="Variant.Outlined"
+                           Dense="true"
+                           Value="_priorityFilter"
+                           ValueChanged="OnPriorityFilterChanged"
+                           Disabled="_isLoading">
+                    <MudSelectItem T="WorkTaskPriority?" Value="@((WorkTaskPriority?)null)">All Priorities</MudSelectItem>
+                    <MudSelectItem T="WorkTaskPriority?" Value="WorkTaskPriority.High">High</MudSelectItem>
+                    <MudSelectItem T="WorkTaskPriority?" Value="WorkTaskPriority.Medium">Medium</MudSelectItem>
+                    <MudSelectItem T="WorkTaskPriority?" Value="WorkTaskPriority.Low">Low</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="bool"
+                           Label="Sort Tasks"
+                           Variant="Variant.Outlined"
+                           Dense="true"
+                           Value="_sortByDueDate"
+                           ValueChanged="OnSortChanged"
+                           Disabled="_isLoading">
+                    <MudSelectItem T="bool" Value="false">Newest Created</MudSelectItem>
+                    <MudSelectItem T="bool" Value="true">Due Date (Earliest First)</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+
+        @if (_isLoading)
+        {
+            <MudStack Spacing="2" Class="py-4">
+                <MudProgressLinear Color="Color.Primary" Indeterminate="true" />
+                <MudText Typo="Typo.body2" Color="Color.Secondary">Loading project tasks...</MudText>
+            </MudStack>
+        }
+        else if (!string.IsNullOrWhiteSpace(_loadError))
+        {
+            <MudAlert Severity="Severity.Error" Variant="Variant.Outlined">
+                <MudStack Spacing="2" AlignItems="AlignItems.Start">
+                    <MudText Typo="Typo.body1">@_loadError</MudText>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small" OnClick="LoadAsync">
+                        Retry
+                    </MudButton>
+                </MudStack>
+            </MudAlert>
+        }
+        else
+        {
+            @if (_progress.TotalCount == 0)
+            {
+                <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
+                    No tasks yet — click Create Task to break this Project down.
+                </MudAlert>
+            }
+            else if (_tasks.Count == 0 && HasActiveFilters)
+            {
+                <MudAlert Severity="Severity.Normal" Variant="Variant.Outlined" Dense="true">
+                    <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="flex-wrap gap-2">
+                        <MudText Typo="Typo.body2">No tasks match the current filter.</MudText>
+                        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" OnClick="ClearFiltersAsync">
+                            Clear Filters
+                        </MudButton>
+                    </MudStack>
+                </MudAlert>
+            }
+
+            <MudGrid Spacing="3">
+                @foreach (var column in BoardColumns)
+                {
+                    var columnTasks = _tasks.Where(t => t.Status == column.Status).ToList();
+                    <MudItem xs="12" lg="4" @key="column.Status">
+                        <MudPaper Elevation="0" Outlined="true" Class="pa-3 h-100" data-task-column="@column.Status">
+                            <MudStack Spacing="2">
+                                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
+                                    <MudText Typo="Typo.subtitle1" HtmlTag="h3">@column.Title</MudText>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@column.Color">
+                                        @columnTasks.Count
+                                    </MudChip>
+                                </MudStack>
+
+                                <MudDivider />
+
+                                @if (columnTasks.Count == 0)
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="py-2">
+                                        No tasks in @column.Title.
+                                    </MudText>
+                                }
+                                else
+                                {
+                                    @foreach (var task in columnTasks)
+                                    {
+                                        var isBusy = _busyTaskIds.Contains(task.Id);
+                                        <MudCard Outlined="true" Elevation="0" @key="task.Id" data-task-card="@task.Id">
+                                            <MudCardContent Class="pb-2">
+                                                <MudStack Spacing="2">
+                                                    <MudText Typo="Typo.subtitle2" Style="overflow-wrap: anywhere;">
+                                                        @task.Title
+                                                    </MudText>
+
+                                                    <MudStack Row="true" Spacing="1" Class="flex-wrap">
+                                                        <MudChip T="string"
+                                                                 Size="Size.Small"
+                                                                 Color="@GetPriorityColor(task.Priority)"
+                                                                 Variant="Variant.Outlined">
+                                                            @task.Priority Priority
+                                                        </MudChip>
+                                                        <MudChip T="string"
+                                                                 Size="Size.Small"
+                                                                 Color="@GetUrgencyColor(task.Urgency)"
+                                                                 Variant="Variant.Filled">
+                                                            @task.UrgencyLabel
+                                                        </MudChip>
+                                                    </MudStack>
+
+                                                    @if (task.DueDate.HasValue)
+                                                    {
+                                                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                                            Due @task.DueDate.Value.ToString("yyyy-MM-dd")
+                                                        </MudText>
+                                                    }
+
+                                                    @if (!string.IsNullOrWhiteSpace(task.Description))
+                                                    {
+                                                        <MudText Typo="Typo.body2" Color="Color.Secondary" Style="white-space: pre-wrap; overflow-wrap: anywhere;">
+                                                            @task.Description
+                                                        </MudText>
+                                                    }
+
+                                                    <MudSelect T="WorkTaskStatus"
+                                                               @key="_statusSelectKeys.GetValueOrDefault(task.Id)"
+                                                               Label="Move Status"
+                                                               Variant="Variant.Outlined"
+                                                               Dense="true"
+                                                               Value="@task.Status"
+                                                               ValueChanged="@(next => MoveStatusAsync(task, next))"
+                                                               Disabled="isBusy">
+                                                        <MudSelectItem Value="WorkTaskStatus.ToDo">To Do</MudSelectItem>
+                                                        <MudSelectItem Value="WorkTaskStatus.InProgress">In Progress</MudSelectItem>
+                                                        <MudSelectItem Value="WorkTaskStatus.Done">Done</MudSelectItem>
+                                                    </MudSelect>
+                                                </MudStack>
+                                            </MudCardContent>
+                                            <MudCardActions Class="px-3 pb-2 pt-0">
+                                                <MudButton Variant="Variant.Text"
+                                                           Color="Color.Default"
+                                                           Size="Size.Small"
+                                                           Disabled="isBusy"
+                                                           OnClick="@(() => OpenEditDialogAsync(task))">
+                                                    Edit
+                                                </MudButton>
+                                                <MudSpacer />
+                                                <MudButton Variant="Variant.Text"
+                                                           Color="Color.Error"
+                                                           Size="Size.Small"
+                                                           Disabled="isBusy"
+                                                           OnClick="@(() => ConfirmAndDeleteAsync(task))">
+                                                    Delete
+                                                </MudButton>
+                                            </MudCardActions>
+                                        </MudCard>
+                                    }
+                                }
+                            </MudStack>
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+        }
+    </MudStack>
+</MudPaper>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationStateTask { get; set; } = default!;
+
+    [Parameter]
+    public Guid WorkItemId { get; set; }
+
+    private static readonly (WorkTaskStatus Status, string Title, Color Color)[] BoardColumns =
+    [
+        (WorkTaskStatus.ToDo, "To Do", Color.Default),
+        (WorkTaskStatus.InProgress, "In Progress", Color.Info),
+        (WorkTaskStatus.Done, "Done", Color.Success),
+    ];
+
+    private readonly List<TaskItemSummary> _tasks = [];
+    private readonly HashSet<Guid> _busyTaskIds = [];
+    private readonly Dictionary<Guid, object> _statusSelectKeys = [];
+    private ProjectTaskProgress _progress = TaskItemValidator.ComputeProgress(0, 0, 0);
+    private WorkTaskStatus? _statusFilter;
+    private WorkTaskPriority? _priorityFilter;
+    private bool _sortByDueDate;
+    private bool _isLoading = true;
+    private string? _loadError;
+    private Guid _loadedWorkItemId;
+    private int _loadVersion;
+    private CancellationTokenSource? _loadCts;
+
+    private bool HasActiveFilters => _statusFilter.HasValue || _priorityFilter.HasValue;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedWorkItemId != WorkItemId)
+        {
+            _loadedWorkItemId = WorkItemId;
+            _statusFilter = null;
+            _priorityFilter = null;
+            _sortByDueDate = false;
+            await LoadAsync();
+        }
+    }
+
+    private async Task<string?> GetCurrentOwnerIdAsync()
+    {
+        var authState = await AuthenticationStateTask;
+        return authState.User.FindFirstValue(ClaimTypes.NameIdentifier);
+    }
+
+    private async Task OnStatusFilterChanged(WorkTaskStatus? value)
+    {
+        _statusFilter = value;
+        await LoadAsync();
+    }
+
+    private async Task OnPriorityFilterChanged(WorkTaskPriority? value)
+    {
+        _priorityFilter = value;
+        await LoadAsync();
+    }
+
+    private async Task OnSortChanged(bool sortByDueDate)
+    {
+        _sortByDueDate = sortByDueDate;
+        await LoadAsync();
+    }
+
+    private async Task ClearFiltersAsync()
+    {
+        _statusFilter = null;
+        _priorityFilter = null;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var version = ++_loadVersion;
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _loadCts = cts;
+
+        _isLoading = true;
+        _loadError = null;
+        try
+        {
+            var ownerId = await GetCurrentOwnerIdAsync();
+            var filter = new TaskBoardFilter(_statusFilter, _priorityFilter, _sortByDueDate);
+            var result = await TaskItemService.GetBoardAsync(ownerId, WorkItemId, filter, cts.Token);
+            if (version != _loadVersion || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (result.Succeeded && result.Value is not null)
+            {
+                _progress = result.Value.Progress;
+                _tasks.Clear();
+                _tasks.AddRange(result.Value.Tasks);
+                _statusSelectKeys.Clear();
+            }
+            else
+            {
+                _loadError = result.ErrorMessage ?? "Could not load tasks for this project. Please try again.";
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (version == _loadVersion)
+            {
+                _isLoading = false;
+            }
+        }
+    }
+
+    private async Task OpenCreateDialogAsync()
+    {
+        var parameters = new DialogParameters<TaskItemFormDialog>
+        {
+            { x => x.WorkItemId, WorkItemId },
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseOnEscapeKey = true,
+        };
+
+        var dialog = await DialogService.ShowAsync<TaskItemFormDialog>("Create Task", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: TaskItemSummary created })
+        {
+            Snackbar.Add($"Created task \"{created.Title}\".", Severity.Success);
+            await LoadAsync();
+        }
+    }
+
+    private async Task OpenEditDialogAsync(TaskItemSummary task)
+    {
+        var parameters = new DialogParameters<TaskItemFormDialog>
+        {
+            { x => x.WorkItemId, WorkItemId },
+            { x => x.ExistingTask, task },
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseOnEscapeKey = true,
+        };
+
+        var dialog = await DialogService.ShowAsync<TaskItemFormDialog>("Edit Task", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: TaskItemSummary updated })
+        {
+            Snackbar.Add($"Saved task \"{updated.Title}\".", Severity.Success);
+            await LoadAsync();
+        }
+    }
+
+    private async Task MoveStatusAsync(TaskItemSummary task, WorkTaskStatus nextStatus)
+    {
+        if (task.Status == nextStatus || !_busyTaskIds.Add(task.Id))
+        {
+            return;
+        }
+
+        try
+        {
+            var ownerId = await GetCurrentOwnerIdAsync();
+            var result = await TaskItemService.MoveStatusAsync(ownerId, WorkItemId, task.Id, nextStatus);
+            if (result.Succeeded && result.Value is not null)
+            {
+                Snackbar.Add($"Moved \"{result.Value.Title}\" to {FormatStatus(result.Value.Status)}.", Severity.Success);
+                await LoadAsync();
+            }
+            else if (result.Status == TaskItemOperationStatus.NotFound)
+            {
+                Snackbar.Add("That task could not be found.", Severity.Warning);
+                await LoadAsync();
+            }
+            else
+            {
+                // MudSelect keeps the attempted value when its bound value has not changed.
+                _statusSelectKeys[task.Id] = new object();
+                Snackbar.Add(result.ErrorMessage ?? "Could not update task status. Please try again.", Severity.Error);
+            }
+        }
+        finally
+        {
+            _busyTaskIds.Remove(task.Id);
+        }
+    }
+
+    private async Task ConfirmAndDeleteAsync(TaskItemSummary task)
+    {
+        if (!_busyTaskIds.Add(task.Id))
+        {
+            return;
+        }
+
+        try
+        {
+            var parameters = new DialogParameters<ConfirmDeleteDialog>
+            {
+                { x => x.Title, task.Title },
+                { x => x.ItemKindLabel, "Task" },
+                { x => x.WarningText, "This permanently removes this task from the Project and updates task progress. This action cannot be undone." },
+            };
+            var options = new DialogOptions
+            {
+                MaxWidth = MaxWidth.ExtraSmall,
+                FullWidth = true,
+                CloseOnEscapeKey = true,
+            };
+
+            var dialog = await DialogService.ShowAsync<ConfirmDeleteDialog>("Delete Task", parameters, options);
+            var confirmation = await dialog.Result;
+            if (confirmation is null || confirmation.Canceled)
+            {
+                return;
+            }
+
+            var ownerId = await GetCurrentOwnerIdAsync();
+            var deleteResult = await TaskItemService.DeleteAsync(ownerId, WorkItemId, task.Id);
+            if (deleteResult.Succeeded)
+            {
+                Snackbar.Add($"Deleted task \"{task.Title}\".", Severity.Success);
+                await LoadAsync();
+            }
+            else if (deleteResult.Status == TaskItemOperationStatus.NotFound)
+            {
+                Snackbar.Add("That task could not be found.", Severity.Warning);
+                await LoadAsync();
+            }
+            else
+            {
+                Snackbar.Add(deleteResult.ErrorMessage ?? "Could not delete that task. Please try again.", Severity.Error);
+            }
+        }
+        finally
+        {
+            _busyTaskIds.Remove(task.Id);
+        }
+    }
+
+    public void Dispose()
+    {
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+    }
+
+    private static string FormatStatus(WorkTaskStatus status) => status switch
+    {
+        WorkTaskStatus.ToDo => "To Do",
+        WorkTaskStatus.InProgress => "In Progress",
+        WorkTaskStatus.Done => "Done",
+        _ => status.ToString(),
+    };
+
+    private static Color GetDerivedStatusColor(string derivedStatus) => derivedStatus switch
+    {
+        TaskItemValidator.DerivedCompleted => Color.Success,
+        TaskItemValidator.DerivedInProgress => Color.Info,
+        _ => Color.Default,
+    };
+
+    private static Color GetPriorityColor(WorkTaskPriority priority) => priority switch
+    {
+        WorkTaskPriority.High => Color.Error,
+        WorkTaskPriority.Medium => Color.Warning,
+        _ => Color.Default,
+    };
+
+    private static Color GetUrgencyColor(TaskUrgency urgency) => urgency switch
+    {
+        TaskUrgency.Completed => Color.Success,
+        TaskUrgency.Overdue => Color.Error,
+        TaskUrgency.DueToday => Color.Warning,
+        TaskUrgency.DueSoon => Color.Info,
+        TaskUrgency.Upcoming => Color.Primary,
+        _ => Color.Default,
+    };
+}

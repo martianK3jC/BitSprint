@@ -10,4 +10,5 @@ public sealed class WorkItem
     public DateOnly? DueDate { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }
+    public ICollection<TaskItem> TaskItems { get; } = new List<TaskItem>();
 }

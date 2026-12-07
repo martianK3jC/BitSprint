@@ -10,6 +10,7 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
     public const string Schema = "bitsprint";
 
     public DbSet<WorkItem> WorkItems => Set<WorkItem>();
+    public DbSet<TaskItem> TaskItems => Set<TaskItem>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -62,6 +63,64 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
 
             entity.HasIndex(item => new { item.OwnerId, item.CreatedAtUtc })
                 .HasDatabaseName("IX_WorkItems_OwnerId_CreatedAtUtc");
+        });
+
+        builder.Entity<TaskItem>(entity =>
+        {
+            entity.ToTable("TaskItems", table =>
+            {
+                table.HasCheckConstraint("CK_TaskItems_Title_NotBlank", "btrim(\"Title\") <> ''");
+                table.HasCheckConstraint("CK_TaskItems_Description_NotBlank", "\"Description\" IS NULL OR btrim(\"Description\") <> ''");
+                table.HasCheckConstraint("CK_TaskItems_Status_Valid", "\"Status\" IN ('ToDo', 'InProgress', 'Done')");
+                table.HasCheckConstraint("CK_TaskItems_Priority_Valid", "\"Priority\" IN ('Low', 'Medium', 'High')");
+            });
+
+            entity.HasKey(item => item.Id);
+
+            entity.Property(item => item.WorkItemId)
+                .IsRequired();
+
+            entity.Property(item => item.Title)
+                .HasMaxLength(120)
+                .IsRequired();
+
+            entity.Property(item => item.Status)
+                .IsConcurrencyToken()
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired();
+
+            entity.Property(item => item.Priority)
+                .HasConversion<string>()
+                .HasMaxLength(32)
+                .IsRequired();
+
+            entity.Property(item => item.Description)
+                .HasMaxLength(1000);
+
+            entity.Property(item => item.DueDate)
+                .HasColumnType("date");
+
+            entity.Property(item => item.CompletedAtUtc)
+                .IsConcurrencyToken();
+
+            entity.Property(item => item.CreatedAtUtc)
+                .IsRequired();
+
+            entity.Property(item => item.UpdatedAtUtc)
+                .IsRequired();
+
+            entity.HasOne(item => item.WorkItem)
+                .WithMany(workItem => workItem.TaskItems)
+                .HasForeignKey(item => item.WorkItemId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(item => new { item.WorkItemId, item.Status })
+                .HasDatabaseName("IX_TaskItems_WorkItemId_Status");
+
+            entity.HasIndex(item => item.DueDate)
+                .HasDatabaseName("IX_TaskItems_DueDate");
         });
     }
 }
