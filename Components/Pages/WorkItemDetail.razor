@@ -94,13 +94,14 @@
         @if (_item.Type == WorkItemType.Project)
         {
             <TaskBoardPanel WorkItemId="_item.Id" />
+            <MilestonePanel WorkItemId="_item.Id" />
         }
         else
         {
             <MudPaper Elevation="0" Outlined="true" Class="pa-5">
                 <MudText Typo="Typo.subtitle1" GutterBottom="true">Standalone Deliverable</MudText>
                 <MudText Typo="Typo.body2" Color="Color.Secondary">
-                    Assignments are standalone deliverables without nested tasks. Track progress directly from this assignment's details and due date.
+                    Assignments are standalone deliverables without nested tasks or milestones. Track progress directly from this assignment's details and due date.
                 </MudText>
             </MudPaper>
         }

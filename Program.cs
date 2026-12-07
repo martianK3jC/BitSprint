@@ -53,6 +53,7 @@ builder.Services.AddScoped<AccountRegistration>();
 builder.Services.AddScoped<AccountEmailChange>();
 builder.Services.AddScoped<WorkItemService>();
 builder.Services.AddScoped<TaskItemService>();
+builder.Services.AddScoped<MilestoneService>();
 
 var app = builder.Build();
 // Validate configuration before serving requests. Creating the data source opens no connections.

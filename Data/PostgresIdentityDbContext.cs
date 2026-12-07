@@ -11,6 +11,7 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
 
     public DbSet<WorkItem> WorkItems => Set<WorkItem>();
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
+    public DbSet<Milestone> Milestones => Set<Milestone>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -121,6 +122,49 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
 
             entity.HasIndex(item => item.DueDate)
                 .HasDatabaseName("IX_TaskItems_DueDate");
+        });
+
+        builder.Entity<Milestone>(entity =>
+        {
+            entity.ToTable("Milestones", table =>
+            {
+                table.HasCheckConstraint("CK_Milestones_Title_NotBlank", "btrim(\"Title\") <> ''");
+                table.HasCheckConstraint(
+                    "CK_Milestones_Completion_Consistent",
+                    "(\"IsCompleted\" AND \"CompletedAtUtc\" IS NOT NULL) OR (NOT \"IsCompleted\" AND \"CompletedAtUtc\" IS NULL)");
+            });
+
+            entity.HasKey(item => item.Id);
+
+            entity.Property(item => item.WorkItemId)
+                .IsRequired();
+
+            entity.Property(item => item.Title)
+                .HasMaxLength(100)
+                .IsRequired();
+
+            entity.Property(item => item.TargetDate)
+                .HasColumnType("date")
+                .IsRequired();
+
+            entity.Property(item => item.IsCompleted)
+                .IsConcurrencyToken()
+                .IsRequired();
+
+            entity.Property(item => item.CompletedAtUtc)
+                .IsConcurrencyToken();
+
+            entity.Property(item => item.CreatedAtUtc)
+                .IsRequired();
+
+            entity.HasOne(item => item.WorkItem)
+                .WithMany(workItem => workItem.Milestones)
+                .HasForeignKey(item => item.WorkItemId)
+                .IsRequired()
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(item => new { item.WorkItemId, item.TargetDate })
+                .HasDatabaseName("IX_Milestones_WorkItemId_TargetDate");
         });
     }
 }

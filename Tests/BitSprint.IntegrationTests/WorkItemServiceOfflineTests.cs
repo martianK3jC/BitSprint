@@ -295,6 +295,61 @@ public sealed class WorkItemServiceOfflineTests
     }
 
     [Fact]
+    public async Task ListAsyncPopulatesOwnerScopedMilestoneCountsForProjectsOnlyAndLeavesTaskProgressUnchanged()
+    {
+        await using var store = await InMemoryWorkItemStore.CreateAsync(OwnerA, OwnerB);
+        var clock = new TestClock();
+        var workItems = new WorkItemService(store, clock, NullLogger<WorkItemService>.Instance);
+        var tasks = new TaskItemService(store, clock, NullLogger<TaskItemService>.Instance);
+        var milestones = new MilestoneService(store, clock, NullLogger<MilestoneService>.Instance);
+
+        var projectA = (await workItems.CreateAsync(OwnerA, new WorkItemInput("Project A", WorkItemType.Project, null, null))).Value!;
+        var emptyProjectA = (await workItems.CreateAsync(OwnerA, new WorkItemInput("Empty Project A", WorkItemType.Project, null, null))).Value!;
+        var assignmentA = (await workItems.CreateAsync(OwnerA, new WorkItemInput("Assignment A", WorkItemType.Assignment, null, null))).Value!;
+        var projectB = (await workItems.CreateAsync(OwnerB, new WorkItemInput("Project B", WorkItemType.Project, null, null))).Value!;
+
+        Assert.True((await tasks.CreateAsync(OwnerA, projectA.Id, new TaskItemInput("T1", WorkTaskStatus.Done))).Succeeded);
+        Assert.True((await tasks.CreateAsync(OwnerA, projectA.Id, new TaskItemInput("T2", WorkTaskStatus.ToDo))).Succeeded);
+        Assert.True((await tasks.CreateAsync(OwnerA, projectA.Id, new TaskItemInput("T3", WorkTaskStatus.ToDo))).Succeeded);
+        Assert.True((await tasks.CreateAsync(OwnerA, projectA.Id, new TaskItemInput("T4", WorkTaskStatus.InProgress))).Succeeded);
+
+        var m1 = (await milestones.CreateAsync(OwnerA, projectA.Id, new MilestoneInput("M1", new DateOnly(2026, 12, 9)))).Value!;
+        Assert.True((await milestones.CreateAsync(OwnerA, projectA.Id, new MilestoneInput("M2", new DateOnly(2026, 12, 11)))).Succeeded);
+        var mB = (await milestones.CreateAsync(OwnerB, projectB.Id, new MilestoneInput("MB", new DateOnly(2026, 12, 10)))).Value!;
+        Assert.True((await milestones.SetCompletionAsync(OwnerB, projectB.Id, mB.Id, true)).Succeeded);
+
+        // Initial: 0/2 milestones, 25% task progress
+        var list0 = (await workItems.ListAsync(OwnerA)).Value!;
+        var summary0 = Assert.Single(list0, item => item.Id == projectA.Id);
+        Assert.Equal(new MilestoneCounts(2, 0), summary0.MilestoneCounts);
+        Assert.Equal(new ProjectTaskProgress(4, 1, 25, "In Progress"), summary0.TaskProgress);
+
+        var emptySummary = Assert.Single(list0, item => item.Id == emptyProjectA.Id);
+        Assert.Equal(new MilestoneCounts(0, 0), emptySummary.MilestoneCounts);
+
+        var assignmentSummary = Assert.Single(list0, item => item.Id == assignmentA.Id);
+        Assert.Null(assignmentSummary.MilestoneCounts);
+        Assert.Null(assignmentSummary.TaskProgress);
+
+        // Complete M1 => 1/2 milestones, task progress unchanged at 25%
+        Assert.True((await milestones.SetCompletionAsync(OwnerA, projectA.Id, m1.Id, true)).Succeeded);
+        var summary1 = Assert.Single((await workItems.ListAsync(OwnerA)).Value!, item => item.Id == projectA.Id);
+        Assert.Equal(new MilestoneCounts(2, 1), summary1.MilestoneCounts);
+        Assert.Equal(new ProjectTaskProgress(4, 1, 25, "In Progress"), summary1.TaskProgress);
+        Assert.Equal(new ProjectTaskProgress(4, 1, 25, "In Progress"), (await tasks.GetBoardAsync(OwnerA, projectA.Id)).Value!.Progress);
+
+        // Reopen M1 => 0/2 milestones, task progress still 25%
+        Assert.True((await milestones.SetCompletionAsync(OwnerA, projectA.Id, m1.Id, false)).Succeeded);
+        var summary2 = Assert.Single((await workItems.ListAsync(OwnerA)).Value!, item => item.Id == projectA.Id);
+        Assert.Equal(new MilestoneCounts(2, 0), summary2.MilestoneCounts);
+        Assert.Equal(new ProjectTaskProgress(4, 1, 25, "In Progress"), summary2.TaskProgress);
+
+        // OwnerB only sees OwnerB's milestone count (1/1)
+        var summaryB = Assert.Single((await workItems.ListAsync(OwnerB)).Value!, item => item.Id == projectB.Id);
+        Assert.Equal(new MilestoneCounts(1, 1), summaryB.MilestoneCounts);
+    }
+
+    [Fact]
     public async Task StorageOutageReturnsRecoverableStorageUnavailableWithoutLeakingSecrets()
     {
         var faultingFactory = new FaultingDbContextFactory(() =>
@@ -408,6 +463,15 @@ public sealed class WorkItemServiceOfflineTests
                 }
             }
 
+            var milestoneEntity = builder.Entity<Milestone>().Metadata;
+            foreach (var constraint in milestoneEntity.GetCheckConstraints().ToList())
+            {
+                if (constraint.Name is not null)
+                {
+                    milestoneEntity.RemoveCheckConstraint(constraint.Name);
+                }
+            }
+
             var utcTicksConverter = new ValueConverter<DateTimeOffset, long>(
                 v => v.UtcTicks,
                 v => new DateTimeOffset(v, TimeSpan.Zero));
@@ -420,6 +484,8 @@ public sealed class WorkItemServiceOfflineTests
             builder.Entity<TaskItem>().Property(t => t.CompletedAtUtc).HasConversion(nullableUtcTicksConverter);
             builder.Entity<TaskItem>().Property(t => t.CreatedAtUtc).HasConversion(utcTicksConverter);
             builder.Entity<TaskItem>().Property(t => t.UpdatedAtUtc).HasConversion(utcTicksConverter);
+            builder.Entity<Milestone>().Property(m => m.CompletedAtUtc).HasConversion(nullableUtcTicksConverter);
+            builder.Entity<Milestone>().Property(m => m.CreatedAtUtc).HasConversion(utcTicksConverter);
         }
     }
 

@@ -1,0 +1,247 @@
+@using System.Globalization
+@using System.Security.Claims
+@inject MilestoneService MilestoneService
+@inject TimeProvider TimeProvider
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(IsEditMode ? "Edit Milestone" : "Add Milestone")</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudForm @ref="_form">
+            <MudStack Spacing="3">
+                @if (!string.IsNullOrWhiteSpace(_errorBanner))
+                {
+                    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true">
+                        @_errorBanner
+                    </MudAlert>
+                }
+
+                <MudTextField T="string"
+                              Label="Milestone Title"
+                              Variant="Variant.Outlined"
+                              Required="true"
+                              RequiredError="Milestone title is required."
+                              Immediate="true"
+                              Counter="@MilestoneValidator.MaxTitleLength"
+                              Validation="@(new Func<string?, string?>(ValidateTitle))"
+                              Value="@_title"
+                              ValueChanged="OnTitleChanged"
+                              Disabled="_isSaving" />
+
+                <MudDatePicker @ref="_targetDatePicker"
+                               Label="Target Date"
+                               Variant="Variant.Outlined"
+                               Required="true"
+                               RequiredError="Target date is required."
+                               Editable="true"
+                               ImmediateText="true"
+                               Clearable="false"
+                               DateFormat="yyyy-MM-dd"
+                               Placeholder="yyyy-MM-dd"
+                               IsDateDisabledFunc="IsPastDateDisabled"
+                               PickerOpened="OnDatePickerOpened"
+                               PickerClosed="OnDatePickerClosed"
+                               Validation="@(new Func<DateTime?, string?>(ValidateTargetDate))"
+                               TextChanged="OnTargetDateTextChanged"
+                               @bind-Date="_targetDateValue"
+                               Disabled="_isSaving" />
+            </MudStack>
+        </MudForm>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Variant="Variant.Text" Disabled="_isSaving">
+            Cancel
+        </MudButton>
+        <MudButton OnClick="SubmitAsync" Variant="Variant.Filled" Color="Color.Primary" Disabled="_isSaving">
+            @(_isSaving ? "Saving..." : (IsEditMode ? "Save Changes" : "Add Milestone"))
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationStateTask { get; set; } = default!;
+
+    [Parameter]
+    public Guid WorkItemId { get; set; }
+
+    [Parameter]
+    public MilestoneSummary? ExistingMilestone { get; set; }
+
+    private MudForm? _form;
+    private MudDatePicker? _targetDatePicker;
+    private string _title = string.Empty;
+    private DateTime? _targetDateValue;
+    private string? _targetDateText;
+    private bool _isSaving;
+    private string? _errorBanner;
+    private Dictionary<string, string> _fieldErrors = new(StringComparer.Ordinal);
+    private DateOnly _manilaToday;
+    private bool _isDatePickerOpen;
+
+    private bool IsEditMode => ExistingMilestone is not null;
+
+    protected override void OnInitialized()
+    {
+        _manilaToday = MilestoneValidator.GetManilaToday(TimeProvider);
+        if (ExistingMilestone is not null)
+        {
+            _title = ExistingMilestone.Title;
+            _targetDateValue = ExistingMilestone.TargetDate.ToDateTime(TimeOnly.MinValue);
+            _targetDateText = ExistingMilestone.TargetDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+    }
+
+    private bool IsPastDateDisabled(DateTime date) =>
+        _isDatePickerOpen &&
+        !MilestoneValidator.IsTargetDateAllowedForPicker(
+            DateOnly.FromDateTime(date),
+            _manilaToday,
+            ExistingMilestone?.TargetDate);
+
+    private string? ValidateTargetDate(DateTime? value)
+    {
+        if (!value.HasValue)
+        {
+            return _fieldErrors.TryGetValue(nameof(Milestone.TargetDate), out var missingServerError)
+                ? missingServerError
+                : "Target date is required.";
+        }
+
+        if (!MilestoneValidator.IsTargetDateAllowedForPicker(
+                DateOnly.FromDateTime(value.Value),
+                _manilaToday,
+                ExistingMilestone?.TargetDate))
+        {
+            return "Target date cannot be in the past.";
+        }
+
+        return _fieldErrors.TryGetValue(nameof(Milestone.TargetDate), out var serverError) ? serverError : null;
+    }
+
+    private void OnTitleChanged(string value)
+    {
+        _title = value;
+        _fieldErrors.Remove(nameof(Milestone.Title));
+    }
+
+    private void OnTargetDateTextChanged(string? value)
+    {
+        _targetDateText = value;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            _targetDateValue = null;
+        }
+
+        _fieldErrors.Remove(nameof(Milestone.TargetDate));
+        _errorBanner = null;
+    }
+
+    private void OnDatePickerOpened() => _isDatePickerOpen = true;
+
+    private void OnDatePickerClosed() => _isDatePickerOpen = false;
+
+    private string? ValidateTitle(string? value)
+    {
+        var trimmed = value?.Trim() ?? string.Empty;
+        if (trimmed.Length == 0)
+        {
+            return "Milestone title is required.";
+        }
+
+        if (trimmed.Length > MilestoneValidator.MaxTitleLength)
+        {
+            return $"Milestone title must be {MilestoneValidator.MaxTitleLength} characters or fewer.";
+        }
+
+        return _fieldErrors.TryGetValue(nameof(Milestone.Title), out var serverError) ? serverError : null;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task SubmitAsync()
+    {
+        if (_isSaving)
+        {
+            return;
+        }
+
+        _errorBanner = null;
+        _fieldErrors.Clear();
+
+        if (_form is not null)
+        {
+            await _form.ValidateAsync();
+        }
+
+        var effectiveText = _targetDateText ?? _targetDateValue?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (!MilestoneValidator.TryParsePickerTargetDate(
+                effectiveText,
+                _manilaToday,
+                ExistingMilestone?.TargetDate,
+                out var targetDate,
+                out var targetDateError))
+        {
+            _errorBanner = targetDateError;
+            return;
+        }
+
+        if (_targetDatePicker?.HasErrors == true)
+        {
+            _errorBanner = ValidateTargetDate(_targetDateValue)
+                ?? "Enter a valid target date in yyyy-MM-dd format.";
+            return;
+        }
+
+        if (_form is not null && !_form.IsValid)
+        {
+            return;
+        }
+
+        var authState = await AuthenticationStateTask;
+        var ownerId = authState.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(ownerId))
+        {
+            _errorBanner = "Your session is no longer active. Sign in again to save changes.";
+            return;
+        }
+
+        var input = new MilestoneInput(_title, targetDate);
+
+        _isSaving = true;
+        try
+        {
+            var result = IsEditMode
+                ? await MilestoneService.UpdateAsync(ownerId, WorkItemId, ExistingMilestone!.Id, input)
+                : await MilestoneService.CreateAsync(ownerId, WorkItemId, input);
+
+            if (result.Succeeded && result.Value is not null)
+            {
+                MudDialog.Close(DialogResult.Ok(result.Value));
+                return;
+            }
+
+            if (result.ValidationErrors is not null && result.ValidationErrors.Count > 0)
+            {
+                _fieldErrors = new Dictionary<string, string>(result.ValidationErrors, StringComparer.Ordinal);
+                if (_form is not null)
+                {
+                    await _form.ValidateAsync();
+                }
+
+                _errorBanner = result.ErrorMessage ?? "Please review the highlighted fields.";
+                return;
+            }
+
+            _errorBanner = result.ErrorMessage ?? "Could not save your milestone. Please try again.";
+        }
+        finally
+        {
+            _isSaving = false;
+        }
+    }
+}

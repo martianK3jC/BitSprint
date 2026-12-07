@@ -17,7 +17,7 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261207031219_AddTaskItems";
+    public override string LastMigrationId => "20261207055157_AddMilestones";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -93,6 +93,47 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                     .HasDatabaseName("UserNameIndex");
 
                 b.ToTable("AspNetUsers", "bitsprint");
+            });
+
+        modelBuilder.Entity("BitSprint.Models.Milestone", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset?>("CompletedAtUtc")
+                    .IsConcurrencyToken()
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset>("CreatedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<bool>("IsCompleted")
+                    .IsConcurrencyToken()
+                    .HasColumnType("boolean");
+
+                b.Property<DateOnly>("TargetDate")
+                    .HasColumnType("date");
+
+                b.Property<string>("Title")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<Guid>("WorkItemId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("WorkItemId", "TargetDate")
+                    .HasDatabaseName("IX_Milestones_WorkItemId_TargetDate");
+
+                b.ToTable("Milestones", "bitsprint", t =>
+                    {
+                        t.HasCheckConstraint("CK_Milestones_Completion_Consistent", "(\"IsCompleted\" AND \"CompletedAtUtc\" IS NOT NULL) OR (NOT \"IsCompleted\" AND \"CompletedAtUtc\" IS NULL)");
+
+                        t.HasCheckConstraint("CK_Milestones_Title_NotBlank", "btrim(\"Title\") <> ''");
+                    });
             });
 
         modelBuilder.Entity("BitSprint.Models.TaskItem", b =>
@@ -392,6 +433,17 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("AspNetUserTokens", "bitsprint");
             });
 
+        modelBuilder.Entity("BitSprint.Models.Milestone", b =>
+            {
+                b.HasOne("BitSprint.Models.WorkItem", "WorkItem")
+                    .WithMany("Milestones")
+                    .HasForeignKey("WorkItemId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("WorkItem");
+            });
+
         modelBuilder.Entity("BitSprint.Models.TaskItem", b =>
             {
                 b.HasOne("BitSprint.Models.WorkItem", "WorkItem")
@@ -474,6 +526,8 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("BitSprint.Models.WorkItem", b =>
             {
+                b.Navigation("Milestones");
+
                 b.Navigation("TaskItems");
             });
 #pragma warning restore 612, 618

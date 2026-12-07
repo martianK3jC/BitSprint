@@ -206,6 +206,48 @@ public sealed class WorkspaceRouteOfflineTests
         }
     }
 
+    [Fact]
+    public async Task WorkItemsListRendersMilestoneCountsOnProjectCardsOnly()
+    {
+        const string owner = "card-milestone-owner";
+        await using var store = await WorkItemServiceOfflineTests.InMemoryWorkItemStore.CreateAsync(owner);
+        var clock = new TestClock(new DateTimeOffset(2026, 12, 7, 2, 0, 0, TimeSpan.Zero));
+        var workItems = new WorkItemService(store, clock, NullLogger<WorkItemService>.Instance);
+        var milestones = new MilestoneService(store, clock, NullLogger<MilestoneService>.Instance);
+
+        var project = (await workItems.CreateAsync(owner, new WorkItemInput("Project With Milestones", WorkItemType.Project, null, null))).Value!;
+        _ = (await workItems.CreateAsync(owner, new WorkItemInput("Standalone Assignment", WorkItemType.Assignment, null, null))).Value!;
+        var m1 = (await milestones.CreateAsync(owner, project.Id, new MilestoneInput("M1", new DateOnly(2026, 12, 9)))).Value!;
+        Assert.True((await milestones.CreateAsync(owner, project.Id, new MilestoneInput("M2", new DateOnly(2026, 12, 11)))).Succeeded);
+        Assert.True((await milestones.SetCompletionAsync(owner, project.Id, m1.Id, true)).Succeeded);
+
+        await using var factory = new WorkspaceOfflineFactory(services =>
+        {
+            services.RemoveAll<IDbContextFactory<PostgresIdentityDbContext>>();
+            services.AddSingleton<IDbContextFactory<PostgresIdentityDbContext>>(store);
+            services.RemoveAll<TimeProvider>();
+            services.AddSingleton<TimeProvider>(clock);
+            services.AddAuthentication(options =>
+            {
+                options.DefaultAuthenticateScheme = TestHeaderAuthHandler.SchemeName;
+                options.DefaultChallengeScheme = TestHeaderAuthHandler.SchemeName;
+            })
+            .AddScheme<AuthenticationSchemeOptions, TestHeaderAuthHandler>(TestHeaderAuthHandler.SchemeName, _ => { });
+        });
+
+        using var client = factory.CreateAuthenticatedClient(owner, "student_m");
+        using var response = await client.GetAsync("/app/work-items");
+        var html = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("data-testid=\"card-milestone-counts\"", html, StringComparison.Ordinal);
+        Assert.Contains("1/2 milestones", html, StringComparison.Ordinal);
+
+        // Exactly one card-milestone-counts element (Project card only; Assignment card has none).
+        var countOccurrences = html.Split("data-testid=\"card-milestone-counts\"").Length - 1;
+        Assert.Equal(1, countOccurrences);
+    }
+
     internal sealed class TestHeaderAuthHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,

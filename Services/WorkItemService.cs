@@ -78,6 +78,20 @@ public sealed class WorkItemService(
                     })
                     .ToDictionaryAsync(x => x.WorkItemId, cancellationToken);
 
+                var milestoneCounts = await db.Milestones
+                    .AsNoTracking()
+                    .Where(m => projectIds.Contains(m.WorkItemId)
+                        && m.WorkItem.OwnerId == ownerId
+                        && m.WorkItem.Type == WorkItemType.Project)
+                    .GroupBy(m => m.WorkItemId)
+                    .Select(group => new
+                    {
+                        WorkItemId = group.Key,
+                        Total = group.Count(),
+                        Completed = group.Count(m => m.IsCompleted),
+                    })
+                    .ToDictionaryAsync(x => x.WorkItemId, cancellationToken);
+
                 for (var i = 0; i < items.Count; i++)
                 {
                     if (items[i].Type == WorkItemType.Project)
@@ -85,7 +99,10 @@ public sealed class WorkItemService(
                         var progress = taskCounts.TryGetValue(items[i].Id, out var counts)
                             ? TaskItemValidator.ComputeProgress(counts.Total, counts.Done, counts.InProgress)
                             : TaskItemValidator.ComputeProgress(0, 0, 0);
-                        items[i] = items[i] with { TaskProgress = progress };
+                        var milestones = milestoneCounts.TryGetValue(items[i].Id, out var mCounts)
+                            ? new MilestoneCounts(mCounts.Total, mCounts.Completed)
+                            : new MilestoneCounts(0, 0);
+                        items[i] = items[i] with { TaskProgress = progress, MilestoneCounts = milestones };
                     }
                 }
             }
@@ -204,7 +221,7 @@ public sealed class WorkItemService(
         try
         {
             await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
-            // Task creation also uses Serializable so it cannot commit across a Project-to-Assignment change.
+            // Task and milestone creation also use Serializable so neither can commit across a Project-to-Assignment change.
             await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             var entity = await db.WorkItems
                 .FirstOrDefaultAsync(w => w.Id == id && w.OwnerId == ownerId, cancellationToken);
@@ -216,12 +233,14 @@ public sealed class WorkItemService(
 
             var normalized = validation.Normalized;
             if (entity.Type == WorkItemType.Project && normalized.Type == WorkItemType.Assignment
-                && await db.TaskItems.AnyAsync(task => task.WorkItemId == id && task.WorkItem.OwnerId == ownerId
-                    && task.WorkItem.Type == WorkItemType.Project, cancellationToken))
+                && (await db.TaskItems.AnyAsync(task => task.WorkItemId == id && task.WorkItem.OwnerId == ownerId
+                        && task.WorkItem.Type == WorkItemType.Project, cancellationToken)
+                    || await db.Milestones.AnyAsync(milestone => milestone.WorkItemId == id && milestone.WorkItem.OwnerId == ownerId
+                        && milestone.WorkItem.Type == WorkItemType.Project, cancellationToken)))
             {
                 return WorkItemResult<WorkItemSummary>.Invalid(new Dictionary<string, string>(StringComparer.Ordinal)
                 {
-                    [nameof(WorkItem.Type)] = "Remove this Project's tasks before changing it to an Assignment."
+                    [nameof(WorkItem.Type)] = "Remove this Project's tasks and milestones before changing it to an Assignment."
                 });
             }
 

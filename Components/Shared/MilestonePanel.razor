@@ -1,0 +1,338 @@
+@using System.Security.Claims
+@implements IDisposable
+@inject MilestoneService MilestoneService
+@inject IDialogService DialogService
+@inject ISnackbar Snackbar
+
+<MudPaper Elevation="0" Outlined="true" Class="pa-5" data-milestone-panel="true">
+    <MudStack Spacing="4">
+        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="flex-wrap gap-3">
+            <MudStack Spacing="1">
+                <MudText Typo="Typo.h5" HtmlTag="h2">Milestones</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary" data-testid="milestone-counts">
+                    @_counts.CompletedCount of @_counts.TotalCount milestones completed
+                </MudText>
+            </MudStack>
+
+            <MudButton Variant="Variant.Filled"
+                       Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Add"
+                       OnClick="OpenCreateDialogAsync"
+                       Disabled="_isLoading">
+                Add Milestone
+            </MudButton>
+        </MudStack>
+
+        @if (_isLoading)
+        {
+            <MudStack Spacing="2" Class="py-4">
+                <MudProgressLinear Color="Color.Primary" Indeterminate="true" />
+                <MudText Typo="Typo.body2" Color="Color.Secondary">Loading project milestones...</MudText>
+            </MudStack>
+        }
+        else if (!string.IsNullOrWhiteSpace(_loadError))
+        {
+            <MudAlert Severity="Severity.Error" Variant="Variant.Outlined">
+                <MudStack Spacing="2" AlignItems="AlignItems.Start">
+                    <MudText Typo="Typo.body1">@_loadError</MudText>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small" OnClick="LoadAsync">
+                        Retry
+                    </MudButton>
+                </MudStack>
+            </MudAlert>
+        }
+        else if (_milestones.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
+                No milestones yet — add a dated checkpoint for this Project.
+            </MudAlert>
+        }
+        else
+        {
+            <MudStack Spacing="2">
+                @foreach (var milestone in _milestones)
+                {
+                    var isBusy = _busyMilestoneIds.Contains(milestone.Id);
+                    var checkboxLabel = milestone.IsCompleted
+                        ? $"Mark {milestone.Title} incomplete"
+                        : $"Mark {milestone.Title} complete";
+                    <MudPaper Elevation="0"
+                              Outlined="true"
+                              Class="pa-3"
+                              @key="milestone.Id"
+                              data-testid="milestone-row"
+                              data-milestone-id="@milestone.Id">
+                        <MudStack Row="true"
+                                  Justify="Justify.SpaceBetween"
+                                  AlignItems="AlignItems.Center"
+                                  Class="flex-wrap gap-2">
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap" Style="min-width: 0; flex: 1 1 220px;">
+                                <MudCheckBox T="bool"
+                                             @key="_checkboxKeys.GetValueOrDefault(milestone.Id)"
+                                             Value="@milestone.IsCompleted"
+                                             ValueChanged="@(next => ToggleCompletionAsync(milestone, next))"
+                                             Color="Color.Success"
+                                             Dense="true"
+                                             Disabled="isBusy"
+                                             AriaLabel="@checkboxLabel" />
+                                <MudStack Spacing="0" Style="min-width: 0;">
+                                    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="flex-wrap">
+                                        <MudText Typo="Typo.subtitle2" Style="overflow-wrap: anywhere;">
+                                            @milestone.Title
+                                        </MudText>
+                                        @if (milestone.State == MilestoneState.Overdue)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Filled">
+                                                @milestone.StateLabel
+                                            </MudChip>
+                                        }
+                                        else if (milestone.State == MilestoneState.Completed)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Filled">
+                                                @milestone.StateLabel
+                                            </MudChip>
+                                        }
+                                    </MudStack>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        Target @milestone.TargetDate.ToString("yyyy-MM-dd")
+                                    </MudText>
+                                </MudStack>
+                            </MudStack>
+
+                            <MudStack Row="true" Spacing="1" Class="flex-wrap">
+                                <MudButton Variant="Variant.Text"
+                                           Color="Color.Default"
+                                           Size="Size.Small"
+                                           Disabled="isBusy"
+                                           OnClick="@(() => OpenEditDialogAsync(milestone))">
+                                    Edit
+                                </MudButton>
+                                <MudButton Variant="Variant.Text"
+                                           Color="Color.Error"
+                                           Size="Size.Small"
+                                           Disabled="isBusy"
+                                           OnClick="@(() => ConfirmAndDeleteAsync(milestone))">
+                                    Delete
+                                </MudButton>
+                            </MudStack>
+                        </MudStack>
+                    </MudPaper>
+                }
+            </MudStack>
+        }
+    </MudStack>
+</MudPaper>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationStateTask { get; set; } = default!;
+
+    [Parameter]
+    public Guid WorkItemId { get; set; }
+
+    private readonly List<MilestoneSummary> _milestones = [];
+    private readonly HashSet<Guid> _busyMilestoneIds = [];
+    private readonly Dictionary<Guid, object> _checkboxKeys = [];
+    private MilestoneCounts _counts = new(0, 0);
+    private bool _isLoading = true;
+    private string? _loadError;
+    private Guid _loadedWorkItemId;
+    private int _loadVersion;
+    private CancellationTokenSource? _loadCts;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedWorkItemId != WorkItemId)
+        {
+            _loadedWorkItemId = WorkItemId;
+            await LoadAsync();
+        }
+    }
+
+    private async Task<string?> GetCurrentOwnerIdAsync()
+    {
+        var authState = await AuthenticationStateTask;
+        return authState.User.FindFirstValue(ClaimTypes.NameIdentifier);
+    }
+
+    private async Task LoadAsync()
+    {
+        var version = ++_loadVersion;
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _loadCts = cts;
+
+        _isLoading = true;
+        _loadError = null;
+        try
+        {
+            var ownerId = await GetCurrentOwnerIdAsync();
+            var result = await MilestoneService.ListAsync(ownerId, WorkItemId, cts.Token);
+            if (version != _loadVersion || cts.IsCancellationRequested)
+            {
+                return;
+            }
+
+            if (result.Succeeded && result.Value is not null)
+            {
+                _counts = result.Value.Counts;
+                _milestones.Clear();
+                _milestones.AddRange(result.Value.Milestones);
+            }
+            else
+            {
+                _loadError = result.ErrorMessage ?? "Could not load project milestones. Please try again.";
+            }
+        }
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (version == _loadVersion)
+            {
+                _isLoading = false;
+            }
+        }
+    }
+
+    private async Task OpenCreateDialogAsync()
+    {
+        var parameters = new DialogParameters<MilestoneFormDialog>
+        {
+            { x => x.WorkItemId, WorkItemId },
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseOnEscapeKey = true,
+        };
+
+        var dialog = await DialogService.ShowAsync<MilestoneFormDialog>("Add Milestone", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: MilestoneSummary created })
+        {
+            Snackbar.Add($"Added milestone \"{created.Title}\".", Severity.Success);
+            await LoadAsync();
+        }
+    }
+
+    private async Task OpenEditDialogAsync(MilestoneSummary milestone)
+    {
+        var parameters = new DialogParameters<MilestoneFormDialog>
+        {
+            { x => x.WorkItemId, WorkItemId },
+            { x => x.ExistingMilestone, milestone },
+        };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true,
+            CloseOnEscapeKey = true,
+        };
+
+        var dialog = await DialogService.ShowAsync<MilestoneFormDialog>("Edit Milestone", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: MilestoneSummary updated })
+        {
+            Snackbar.Add($"Saved milestone \"{updated.Title}\".", Severity.Success);
+            await LoadAsync();
+        }
+    }
+
+    private async Task ToggleCompletionAsync(MilestoneSummary milestone, bool nextCompleted)
+    {
+        if (milestone.IsCompleted == nextCompleted || !_busyMilestoneIds.Add(milestone.Id))
+        {
+            return;
+        }
+
+        try
+        {
+            var ownerId = await GetCurrentOwnerIdAsync();
+            var result = await MilestoneService.SetCompletionAsync(ownerId, WorkItemId, milestone.Id, nextCompleted);
+            if (result.Succeeded && result.Value is not null)
+            {
+                var statusWord = result.Value.IsCompleted ? "completed" : "incomplete";
+                Snackbar.Add($"Marked \"{result.Value.Title}\" {statusWord}.", Severity.Success);
+                await LoadAsync();
+            }
+            else if (result.Status == MilestoneOperationStatus.NotFound)
+            {
+                _checkboxKeys[milestone.Id] = new object();
+                Snackbar.Add("That milestone could not be found.", Severity.Warning);
+                await LoadAsync();
+            }
+            else
+            {
+                // Recreate the checkbox so a failed toggle restores the saved state.
+                _checkboxKeys[milestone.Id] = new object();
+                Snackbar.Add(result.ErrorMessage ?? "Could not update milestone status. Please try again.", Severity.Error);
+            }
+        }
+        finally
+        {
+            _busyMilestoneIds.Remove(milestone.Id);
+        }
+    }
+
+    private async Task ConfirmAndDeleteAsync(MilestoneSummary milestone)
+    {
+        if (!_busyMilestoneIds.Add(milestone.Id))
+        {
+            return;
+        }
+
+        try
+        {
+            var parameters = new DialogParameters<ConfirmDeleteDialog>
+            {
+                { x => x.Title, milestone.Title },
+                { x => x.ItemKindLabel, "Milestone" },
+                { x => x.WarningText, "This permanently removes this milestone from the Project. This action cannot be undone." },
+            };
+            var options = new DialogOptions
+            {
+                MaxWidth = MaxWidth.ExtraSmall,
+                FullWidth = true,
+                CloseOnEscapeKey = true,
+            };
+
+            var dialog = await DialogService.ShowAsync<ConfirmDeleteDialog>("Delete Milestone", parameters, options);
+            var confirmation = await dialog.Result;
+            if (confirmation is null || confirmation.Canceled)
+            {
+                return;
+            }
+
+            var ownerId = await GetCurrentOwnerIdAsync();
+            var deleteResult = await MilestoneService.DeleteAsync(ownerId, WorkItemId, milestone.Id);
+            if (deleteResult.Succeeded)
+            {
+                Snackbar.Add($"Deleted milestone \"{milestone.Title}\".", Severity.Success);
+                await LoadAsync();
+            }
+            else if (deleteResult.Status == MilestoneOperationStatus.NotFound)
+            {
+                Snackbar.Add("That milestone could not be found.", Severity.Warning);
+                await LoadAsync();
+            }
+            else
+            {
+                Snackbar.Add(deleteResult.ErrorMessage ?? "Could not delete that milestone. Please try again.", Severity.Error);
+            }
+        }
+        finally
+        {
+            _busyMilestoneIds.Remove(milestone.Id);
+        }
+    }
+
+    public void Dispose()
+    {
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
+    }
+}

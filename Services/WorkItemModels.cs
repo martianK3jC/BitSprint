@@ -16,7 +16,8 @@ public sealed record WorkItemSummary(
     DateOnly? DueDate,
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset UpdatedAtUtc,
-    ProjectTaskProgress? TaskProgress = null);
+    ProjectTaskProgress? TaskProgress = null,
+    MilestoneCounts? MilestoneCounts = null);
 
 public enum WorkItemOperationStatus
 {

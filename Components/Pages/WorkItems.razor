@@ -157,6 +157,13 @@
                                     </MudStack>
                                 }
 
+                                @if (item.Type == WorkItemType.Project && item.MilestoneCounts is not null)
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary" data-testid="card-milestone-counts">
+                                        @item.MilestoneCounts.CompletedCount/@item.MilestoneCounts.TotalCount milestones
+                                    </MudText>
+                                }
+
                                 @if (!string.IsNullOrWhiteSpace(item.Description))
                                 {
                                     <MudText Typo="Typo.body2" Color="Color.Secondary" Style="white-space: pre-wrap; overflow-wrap: anywhere;">

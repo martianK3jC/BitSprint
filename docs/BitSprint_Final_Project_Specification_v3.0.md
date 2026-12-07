@@ -479,6 +479,7 @@ BitSprint/
 | How is progress saved? | PostgreSQL records linked to owner ID, not temporary browser state |
 | Project/assignment design | One WorkItem model with a `Type` field |
 | Project vs. Assignment task hierarchy (Option A) | Approved December 7, 2026. **Projects** (`WorkItemType.Project`) hold child `TaskItem`s and expose `"Create Task"` inside the Project detail view; **Assignments** (`WorkItemType.Assignment`) remain standalone deliverables with no nested tasks. Server-side validation and UI restrict `TaskItem` operations to owned Projects only. |
+| Milestone hierarchy (Option A extended to Milestones) | Approved December 7, 2026 (Feature 004 clarification). Milestones belong only to **Projects** (`WorkItemType.Project`) and appear inside the Project detail view. **Assignments** expose no milestone UI and the server rejects milestone writes that target them. A Project cannot change to an Assignment while it has tasks or milestones. Milestone completion counts stay separate from the task percentage. For Assignments, this replaces the "common task/milestone features" wording in §6 rule 4. |
 | Is drag-and-drop required for course MVP? | No; status-changing controls required, drag-and-drop stretch |
 | Are all five extras accepted? | Yes as **stretch goals**, not mandatory for Dec 11 |
 | Must hosting remain free? | Yes; use free-tier services only, no paid add-ons |
