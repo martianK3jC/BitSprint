@@ -8,10 +8,13 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using BitSprint.Components.Account;
 using BitSprint.Data;
+using BitSprint.Deployment;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -35,6 +38,311 @@ public sealed class AccountRequestOfflineTests
     private const string OptionsPath = "/Account/PasskeyRequestOptions";
     private static readonly ApplicationUser KnownUser = new() { Email = "known@example.invalid" };
     private static readonly byte[] KnownCredentialId = new byte[32];
+
+    [Theory]
+    [InlineData("/Account/Register")]
+    [InlineData("/account/register/")]
+    [InlineData("/Account/Register?ReturnUrl=%2Fapp")]
+    [InlineData("/Account/RegisterConfirmation")]
+    [InlineData("/Account/ConfirmEmail")]
+    [InlineData("/Account/ConfirmEmail?userId=1&code=abc")]
+    [InlineData("/Account/ConfirmEmailChange")]
+    [InlineData("/Account/ResendEmailConfirmation")]
+    [InlineData("/Account/ForgotPassword")]
+    [InlineData("/Account/ForgotPasswordConfirmation")]
+    [InlineData("/Account/ResetPassword")]
+    [InlineData("/Account/ResetPasswordConfirmation")]
+    [InlineData("/Account/InvalidPasswordReset")]
+    [InlineData("/Account/Manage/Email")]
+    [InlineData("/Account/ExternalLogin")]
+    [InlineData("/Account/PerformExternalLogin")]
+    [InlineData("/Account/Manage/ExternalLogins")]
+    [InlineData("/Account/Manage/LinkExternalLogin")]
+    public async Task ControlledDemoRejectsUnavailableAccountRoutes(string path)
+    {
+        await using var app = new OfflineApp(settings: new Dictionary<string, string?>
+        {
+            ["ControlledDemo:Enabled"] = "true",
+        });
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        using var get = await client.GetAsync(path);
+        using var post = await client.PostAsync(path, new FormUrlEncodedContent([]));
+        Assert.Equal(HttpStatusCode.NotFound, get.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, post.StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LoginRemainsAvailableAndShowsOnlySupportedActions(bool demoEnabled)
+    {
+        await using var app = new OfflineApp(settings: new Dictionary<string, string?>
+        {
+            ["ControlledDemo:Enabled"] = demoEnabled.ToString(),
+        });
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        using var response = await client.GetAsync("/Account/Login");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var html = await response.Content.ReadAsStringAsync();
+        Assert.Equal(!demoEnabled, html.Contains("Account/Register", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(!demoEnabled, html.Contains("Account/ForgotPassword", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(!demoEnabled, html.Contains("Account/ResendEmailConfirmation", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DemoModeHidesUnsupportedLinksAcrossLandingNavAndManagePages(bool demoEnabled)
+    {
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(account: fixture, settings: new Dictionary<string, string?>
+        {
+            ["ControlledDemo:Enabled"] = demoEnabled.ToString(),
+        });
+        using var anonymous = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        using var landing = await anonymous.GetAsync("/");
+        Assert.Equal(HttpStatusCode.OK, landing.StatusCode);
+        var landingHtml = await landing.Content.ReadAsStringAsync();
+        Assert.Contains("/Account/Login", landingHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(!demoEnabled, landingHtml.Contains("/Account/Register", StringComparison.OrdinalIgnoreCase));
+
+        using var signedIn = await SignInForManageEmailAsync(app, fixture);
+        using var manage = await signedIn.GetAsync("/Account/Manage");
+        Assert.Equal(HttpStatusCode.OK, manage.StatusCode);
+        var manageHtml = await manage.Content.ReadAsStringAsync();
+        Assert.Equal(!demoEnabled, manageHtml.Contains("Account/Manage/Email", StringComparison.OrdinalIgnoreCase));
+
+        using var changePassword = await signedIn.GetAsync("/Account/Manage/ChangePassword");
+        Assert.Equal(HttpStatusCode.OK, changePassword.StatusCode);
+        var changePasswordHtml = await changePassword.Content.ReadAsStringAsync();
+        Assert.Equal(!demoEnabled, changePasswordHtml.Contains("Account/ForgotPassword", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ProvisioningCreatesAConfirmedUserWhoCanSignInAndDoesNotReplaceTheirPassword()
+    {
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(new OfflineEmailSender(true), fixture, settings: new()
+        {
+            ["ControlledDemo:Enabled"] = "true",
+        });
+        await using var scope = app.Services.CreateAsyncScope();
+        var provisioner = scope.ServiceProvider.GetRequiredService<DemoAccountProvisioner>();
+        const string email = "demo-account@example.invalid";
+        const string alias = "Demo_Account";
+        Assert.True((await provisioner.CreateAsync(email, alias, AccountFixture.Password)).Succeeded);
+        var user = Assert.IsType<ApplicationUser>(fixture.CreatedUser);
+        Assert.True(user.EmailConfirmed);
+        Assert.NotEqual(AccountFixture.Password, user.PasswordHash);
+
+        Assert.False((await provisioner.CreateAsync(email, alias, "Replacement.Password4")).Succeeded);
+        Assert.Same(user, fixture.CreatedUser);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+        using var login = await PostAsync(client, "/Account/Login", new()
+        {
+            ["_handler"] = "login",
+            ["Input.Email"] = email,
+            ["Input.Password"] = AccountFixture.Password,
+        });
+        Assert.True(HasApplicationCookie(app, login));
+    }
+
+    [Fact]
+    public async Task ProvisioningRejectsNonSyntheticEmailBeforeWriting()
+    {
+        var fixture = new AccountFixture();
+        await using var app = new OfflineApp(new OfflineEmailSender(true), fixture);
+        await using var scope = app.Services.CreateAsyncScope();
+        var result = await scope.ServiceProvider.GetRequiredService<DemoAccountProvisioner>()
+            .CreateAsync("demo@example.com", "Demo_Account", AccountFixture.Password);
+        Assert.False(result.Succeeded);
+        Assert.Null(fixture.CreatedUser);
+    }
+
+    [Fact]
+    public async Task HostedReadinessReturnsGenericUnavailableWhenDatabaseCannotConnect()
+    {
+        using var keys = new OfflineKeyRing();
+        await using var app = new OfflineApp(settings: new Dictionary<string, string?>
+        {
+            ["AllowedHosts"] = "demo.example.invalid",
+            ["ControlledDemo:Enabled"] = "true",
+            ["ControlledDemo:KeyRingDirectory"] = keys.Path,
+            ["RenderHosting:Enabled"] = "true",
+            ["RenderHosting:TrustedNetworks:0"] = "192.0.2.10/32",
+            ["ConnectionStrings:BitSprintPostgres"] =
+                "Host=localhost;Port=1;Database=offline;Username=offline;Password=offline;SSL Mode=VerifyFull",
+        });
+        using var client = app.CreateClient(new() { BaseAddress = new Uri("http://demo.example.invalid"), AllowAutoRedirect = false });
+        using var response = await client.GetAsync("/healthz");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Equal("Unavailable", await response.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("192.0.2.10", true)]
+    [InlineData("192.0.2.11", false)]
+    public async Task OnlyTrustedRenderProxyCanRestoreHttps(string remoteAddress, bool expectHttps)
+    {
+        using var keys = new OfflineKeyRing();
+        await using var app = new OfflineApp(settings: new Dictionary<string, string?>
+        {
+            ["AllowedHosts"] = "demo.example.invalid",
+            ["ControlledDemo:Enabled"] = "true",
+            ["ControlledDemo:KeyRingDirectory"] = keys.Path,
+            ["RenderHosting:Enabled"] = "true",
+            ["RenderHosting:TrustedNetworks:0"] = "192.0.2.10/32",
+        });
+        var cookies = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>();
+        Assert.Equal(Microsoft.AspNetCore.Http.CookieSecurePolicy.Always,
+            cookies.Get(IdentityConstants.ApplicationScheme).Cookie.SecurePolicy);
+        Assert.Equal(Microsoft.AspNetCore.Http.CookieSecurePolicy.Always,
+            cookies.Get(IdentityConstants.TwoFactorUserIdScheme).Cookie.SecurePolicy);
+        Assert.Equal(Microsoft.AspNetCore.Http.CookieSecurePolicy.Always,
+            cookies.Get(IdentityConstants.TwoFactorRememberMeScheme).Cookie.SecurePolicy);
+
+        var context = await app.Server.SendAsync(request =>
+        {
+            request.Connection.RemoteIpAddress = IPAddress.Parse(remoteAddress);
+            request.Request.Path = "/Account/Login";
+            request.Request.Host = new("demo.example.invalid");
+            request.Request.Scheme = "http";
+            request.Request.Headers["X-Forwarded-Proto"] = "https";
+        });
+        Assert.Equal(expectHttps ? 200 : 307, context.Response.StatusCode);
+        Assert.Equal(expectHttps, context.Response.Headers.ContainsKey("Strict-Transport-Security"));
+        if (expectHttps)
+        {
+            Assert.Contains(context.Response.Headers.SetCookie,
+                value => value is not null && value.Contains("; secure", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    [Theory]
+    [InlineData("wildcard-allowed-hosts")]
+    [InlineData("blank-allowed-hosts")]
+    [InlineData("mixed-wildcard-allowed-hosts")]
+    [InlineData("subdomain-wildcard-allowed-hosts")]
+    [InlineData("demo-disabled")]
+    [InlineData("missing-trusted-network")]
+    [InlineData("zero-prefix-trusted-network")]
+    [InlineData("port-zero")]
+    [InlineData("port-too-high")]
+    public async Task RenderHostingRejectsInvalidStartupConfiguration(string scenario)
+    {
+        using var keys = new OfflineKeyRing();
+        var settings = new Dictionary<string, string?>
+        {
+            ["AllowedHosts"] = "demo.example.invalid",
+            ["ControlledDemo:Enabled"] = "true",
+            ["ControlledDemo:KeyRingDirectory"] = keys.Path,
+            ["RenderHosting:Enabled"] = "true",
+            ["RenderHosting:TrustedNetworks:0"] = "192.0.2.10/32",
+            ["PORT"] = "10000",
+        };
+        switch (scenario)
+        {
+            case "wildcard-allowed-hosts":
+                settings["AllowedHosts"] = "*";
+                break;
+            case "blank-allowed-hosts":
+                settings["AllowedHosts"] = "   ";
+                break;
+            case "mixed-wildcard-allowed-hosts":
+                settings["AllowedHosts"] = "demo.example.invalid;*";
+                break;
+            case "subdomain-wildcard-allowed-hosts":
+                settings["AllowedHosts"] = "*.example.invalid";
+                break;
+            case "demo-disabled":
+                settings["ControlledDemo:Enabled"] = "false";
+                break;
+            case "missing-trusted-network":
+                settings.Remove("RenderHosting:TrustedNetworks:0");
+                break;
+            case "zero-prefix-trusted-network":
+                settings["RenderHosting:TrustedNetworks:0"] = "0.0.0.0/0";
+                break;
+            case "port-zero":
+                settings["PORT"] = "0";
+                break;
+            case "port-too-high":
+                settings["PORT"] = "70000";
+                break;
+        }
+
+        await using var app = new OfflineApp(settings: settings);
+        Assert.Throws<InvalidOperationException>(() => app.Server);
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("expired")]
+    public async Task DemoKeyRingRejectsEmptyOrExpiredKeyDirectory(string scenario)
+    {
+        var directory = Directory.CreateTempSubdirectory("bitsprint-invalid-keys-");
+        try
+        {
+            if (scenario == "expired")
+            {
+                using var setup = new ServiceCollection().AddDataProtection()
+                    .PersistKeysToFileSystem(directory).Services.BuildServiceProvider();
+                setup.GetRequiredService<IKeyManager>().CreateNewKey(
+                    DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddMinutes(-1));
+            }
+
+            await using var app = new OfflineApp(settings: new Dictionary<string, string?>
+            {
+                ["ControlledDemo:Enabled"] = "true",
+                ["ControlledDemo:KeyRingDirectory"] = directory.FullName,
+            });
+            Assert.Throws<InvalidOperationException>(() => app.Server);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DemoKeyRingUnprotectsDataAfterAHostRestart()
+    {
+        using var keys = new OfflineKeyRing();
+        var settings = new Dictionary<string, string?>
+        {
+            ["ControlledDemo:Enabled"] = "true",
+            ["ControlledDemo:KeyRingDirectory"] = keys.Path,
+        };
+        string protectedValue;
+        await using (var first = new OfflineApp(settings: settings))
+        {
+            protectedValue = first.Services.GetRequiredService<IDataProtectionProvider>()
+                .CreateProtector("offline.rehearsal").Protect("test data");
+        }
+        Assert.Equal(keys.KeyId, new Guid(WebEncoders.Base64UrlDecode(protectedValue).AsSpan(4, 16)));
+        await using var second = new OfflineApp(settings: settings);
+        Assert.Equal("test data", second.Services.GetRequiredService<IDataProtectionProvider>()
+            .CreateProtector("offline.rehearsal").Unprotect(protectedValue));
+        Assert.Single(Directory.EnumerateFiles(keys.Path, "*.xml"));
+    }
+
+    private sealed class OfflineKeyRing : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("bitsprint-offline-keys-");
+
+        public OfflineKeyRing()
+        {
+            using var setup = new ServiceCollection().AddDataProtection()
+                .PersistKeysToFileSystem(directory).Services.BuildServiceProvider();
+            KeyId = setup.GetRequiredService<IKeyManager>().CreateNewKey(
+                DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1)).KeyId;
+        }
+
+        public Guid KeyId { get; }
+        public string Path => directory.FullName;
+        public void Dispose() => directory.Delete(recursive: true);
+    }
 
     [Theory]
     [InlineData("lookup")]
@@ -1841,7 +2149,8 @@ public sealed class AccountRequestOfflineTests
         OfflineEmailSender? sender = null,
         AccountFixture? account = null,
         TestClock? clock = null,
-        ILoggerProvider? loggerProvider = null) : WebApplicationFactory<Program>
+        ILoggerProvider? loggerProvider = null,
+        Dictionary<string, string?>? settings = null) : WebApplicationFactory<Program>
     {
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
@@ -1850,11 +2159,18 @@ public sealed class AccountRequestOfflineTests
             {
                 builder.ConfigureLogging(logging => logging.AddProvider(loggerProvider));
             }
-            builder.ConfigureAppConfiguration((_, config) => config.AddInMemoryCollection(new Dictionary<string, string?>
+            builder.ConfigureAppConfiguration((_, config) =>
             {
-                ["ConnectionStrings:BitSprintPostgres"] =
-                    "Host=offline.invalid;Database=offline;Username=offline;Password=offline;SSL Mode=VerifyFull",
-            }));
+                config.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["ConnectionStrings:BitSprintPostgres"] =
+                        "Host=offline.invalid;Database=offline;Username=offline;Password=offline;SSL Mode=VerifyFull",
+                });
+                if (settings is not null)
+                {
+                    config.AddInMemoryCollection(settings);
+                }
+            });
             builder.ConfigureTestServices(services =>
             {
                 services.RemoveAll<IUserStore<ApplicationUser>>();

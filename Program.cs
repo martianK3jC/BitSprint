@@ -4,11 +4,30 @@ using Microsoft.EntityFrameworkCore;
 using BitSprint.Components;
 using BitSprint.Components.Account;
 using BitSprint.Data;
+using BitSprint.Deployment;
 using BitSprint.Services;
 using MudBlazor.Services;
 using Npgsql;
 
-var builder = WebApplication.CreateBuilder(args);
+if (args is ["--create-demo-key-ring", ..])
+{
+    if (args.Length != 2)
+    {
+        Console.Error.WriteLine("Use --create-demo-key-ring <new-private-directory>.");
+        Environment.ExitCode = 2;
+        return;
+    }
+
+    DemoKeyRing.Create(args[1]);
+    return;
+}
+
+var provisionDemoUser = args is ["--provision-demo-user", ..];
+var builder = WebApplication.CreateBuilder(provisionDemoUser ? [] : args);
+if (provisionDemoUser)
+{
+    builder.Logging.ClearProviders();
+}
 
 // Add services to the container.
 builder.Services.AddRazorComponents()
@@ -52,10 +71,27 @@ builder.Services.AddScoped<AccountConfirmationService>();
 builder.Services.AddScoped<AccountRegistration>();
 builder.Services.AddScoped<AccountEmailChange>();
 builder.Services.AddScoped<WorkItemService>();
+builder.Services.AddSingleton<ControlledDemo>();
+builder.Services.AddScoped<DemoAccountProvisioner>();
+DemoKeyRing.AddServices(builder.Services);
+RenderHosting.AddServices(builder.Services);
 
 var app = builder.Build();
 // Validate configuration before serving requests. Creating the data source opens no connections.
 _ = app.Services.GetRequiredService<NpgsqlDataSource>();
+
+if (provisionDemoUser)
+{
+    Environment.ExitCode = await DemoAccountProvisioner.RunLocalAsync(app, args);
+    return;
+}
+
+DemoKeyRing.Verify(app);
+var renderHosting = RenderHosting.IsEnabled(app.Configuration);
+if (renderHosting)
+{
+    RenderHosting.Configure(app);
+}
 
 // Configure the HTTP request pipeline.
 app.UseExceptionHandler("/Error", createScopeForErrors: true);
@@ -65,7 +101,24 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
-app.UseHttpsRedirection();
+if (renderHosting)
+{
+    // The Render edge redirects public HTTP. Let an internal readiness probe use HTTP.
+    app.UseWhen(context => !context.Request.Path.Equals("/healthz", StringComparison.OrdinalIgnoreCase),
+        branch => branch.UseHttpsRedirection());
+}
+else
+{
+    app.UseHttpsRedirection();
+}
+
+app.UseRouting();
+if (app.Services.GetRequiredService<ControlledDemo>().Enabled)
+{
+    ControlledDemo.RestrictAccountRoutes(app);
+}
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapStaticAssets();
 app.MapRazorComponents<App>()

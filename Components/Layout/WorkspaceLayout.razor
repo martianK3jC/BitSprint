@@ -1,3 +1,4 @@
+@inject ControlledDemo Demo
 @inherits LayoutComponentBase
 
 <MudThemeProvider Theme="@_theme" />
@@ -27,9 +28,12 @@
                 <MudButton Href="/Account/Login" data-enhance-nav="false" Variant="Variant.Text" Color="Color.Inherit" Size="Size.Small">
                     Sign In
                 </MudButton>
-                <MudButton Href="/Account/Register" data-enhance-nav="false" Variant="Variant.Outlined" Color="Color.Inherit" Size="Size.Small" Class="ml-2">
-                    Register
-                </MudButton>
+                @if (!Demo.Enabled)
+                {
+                    <MudButton Href="/Account/Register" data-enhance-nav="false" Variant="Variant.Outlined" Color="Color.Inherit" Size="Size.Small" Class="ml-2">
+                        Register
+                    </MudButton>
+                }
             </NotAuthorized>
         </AuthorizeView>
     </MudAppBar>
@@ -69,9 +73,12 @@
                     <MudNavLink Href="/Account/Login" ForceLoad="true" Icon="@Icons.Material.Filled.Login">
                         Sign In
                     </MudNavLink>
-                    <MudNavLink Href="/Account/Register" ForceLoad="true" Icon="@Icons.Material.Filled.PersonAdd">
-                        Register
-                    </MudNavLink>
+                    @if (!Demo.Enabled)
+                    {
+                        <MudNavLink Href="/Account/Register" ForceLoad="true" Icon="@Icons.Material.Filled.PersonAdd">
+                            Register
+                        </MudNavLink>
+                    }
                 </NotAuthorized>
             </AuthorizeView>
         </MudNavMenu>

@@ -1,4 +1,5 @@
-﻿@using Microsoft.AspNetCore.Identity
+﻿@inject ControlledDemo Demo
+@using Microsoft.AspNetCore.Identity
 @using BitSprint.Data
 
 @inject SignInManager<ApplicationUser> SignInManager
@@ -7,13 +8,16 @@
     <li class="nav-item">
         <NavLink class="nav-link" href="Account/Manage" Match="NavLinkMatch.All">Profile</NavLink>
     </li>
-    <li class="nav-item">
-        <NavLink class="nav-link" href="Account/Manage/Email">Email</NavLink>
-    </li>
+    @if (!Demo.Enabled)
+    {
+        <li class="nav-item">
+            <NavLink class="nav-link" href="Account/Manage/Email">Email</NavLink>
+        </li>
+    }
     <li class="nav-item">
         <NavLink class="nav-link" href="Account/Manage/ChangePassword">Password</NavLink>
     </li>
-    @if (hasExternalLogins)
+    @if (!Demo.Enabled && hasExternalLogins)
     {
         <li class="nav-item">
             <NavLink class="nav-link" href="Account/Manage/ExternalLogins">External logins</NavLink>
