@@ -143,16 +143,17 @@
             return;
         }
 
+        var destination = string.IsNullOrWhiteSpace(ReturnUrl) ? "/app" : ReturnUrl;
         if (result.Succeeded)
         {
             Logger.LogInformation("User logged in.");
-            RedirectManager.RedirectTo(ReturnUrl);
+            RedirectManager.RedirectTo(destination);
         }
         else if (result.RequiresTwoFactor)
         {
             RedirectManager.RedirectTo(
                 "Account/LoginWith2fa",
-                new() { ["returnUrl"] = ReturnUrl, ["rememberMe"] = Input.RememberMe });
+                new() { ["returnUrl"] = destination, ["rememberMe"] = Input.RememberMe });
         }
         else if (result.IsLockedOut)
         {

@@ -1,0 +1,241 @@
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { createInterface } = require('node:readline');
+const { chromium } = require(process.env.BITSPRINT_OFFLINE_PLAYWRIGHT_MODULE);
+
+const [origin, scenario] = process.argv.slice(2);
+
+async function login(page, owner, destination) {
+    const loginUrl = new URL('/Account/Login', origin);
+    if (destination) loginUrl.searchParams.set('returnUrl', destination);
+    await page.goto(loginUrl.href);
+    await page.getByLabel('Email', { exact: true }).fill(owner + '@example.invalid');
+    await page.getByLabel('Password', { exact: true }).fill(process.env.BITSPRINT_DASHBOARD_FIXTURE_PASSWORD);
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.waitForLoadState();
+}
+
+function text(page, value) {
+    return page.getByText(value, { exact: true });
+}
+
+function drawer(page) {
+    return page.locator('.mud-navmenu');
+}
+
+async function dashboard(page) {
+    await drawer(page).getByRole('link', { name: 'Dashboard', exact: true }).click();
+    await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor();
+}
+
+async function signOut(page) {
+    await drawer(page).getByRole('button', { name: 'Sign Out' }).click();
+    await page.waitForURL(url => url.pathname === '/');
+}
+
+async function verifySummary(page) {
+    await login(page, 'dashboard-owner-a', '/app');
+    assert.equal(new URL(page.url()).pathname, '/app', 'Authenticated browser should land on the dashboard');
+    await text(page, '1 of 4 tasks completed').waitFor();
+    await text(page, '25%').waitFor();
+    await text(page, '1 of 2 milestones completed').waitFor();
+    await text(page, 'Projects (2)').waitFor();
+    await text(page, 'Assignments (1)').waitFor();
+    await page.getByRole('heading', { name: 'Overdue (1)', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Due today and later (2)' }).waitFor();
+    const progress = page.getByRole('progressbar', { name: 'Task progress' });
+    assert.equal(await progress.getAttribute('aria-valuenow'), '25');
+
+    const rows = page.getByRole('region', { name: 'Task deadlines' }).getByRole('listitem');
+    assert.equal(await rows.count(), 3);
+    const expected = [
+        ['A Overdue', '2026-12-06', 'Overdue'],
+        ['A Today', '2026-12-07', 'Due Today'],
+        ['A Soon', '2026-12-10', 'Due Soon']
+    ];
+    for (const [index, [title, date, urgency]] of expected.entries()) {
+        const row = rows.nth(index);
+        await text(row, title).waitFor();
+        assert.equal(await row.locator('time').getAttribute('datetime'), date);
+        assert.match(await row.innerText(), new RegExp(urgency + '$'));
+    }
+    const projectLink = rows.first().getByRole('link', { name: 'A'.repeat(96) });
+    const projectPath = await projectLink.getAttribute('href');
+    assert.match(projectPath, /^\/app\/work-items\/[0-9a-f-]{36}$/);
+    await projectLink.click();
+    await page.waitForURL(url => url.pathname === projectPath);
+    const milestone = page.getByRole('checkbox', { name: 'Mark A Open Milestone complete' });
+    await milestone.click();
+    await page.getByRole('checkbox', { name: 'Mark A Open Milestone incomplete' }).waitFor();
+
+    await dashboard(page);
+    await text(page, '2 of 2 milestones completed').waitFor();
+    await text(page, '25%').waitFor();
+    await rows.first().getByRole('link').click();
+    const task = page.locator('[data-task-card]').filter({ hasText: 'A Overdue' });
+    await task.locator('.mud-select .mud-input-adornment').click();
+    await page.locator('.mud-popover-open .mud-list-item').filter({ hasText: /^Done$/ }).click();
+    await page.locator('[data-task-column="Done"]').locator(task).waitFor();
+
+    await dashboard(page);
+    await text(page, '2 of 4 tasks completed').waitFor();
+    await text(page, '50%').waitFor();
+    await text(page, '2 of 2 milestones completed').waitFor();
+    await text(page, 'No overdue tasks').waitFor();
+
+    await page.reload();
+    await text(page, '2 of 4 tasks completed').waitFor();
+    await text(page, '2 of 2 milestones completed').waitFor();
+
+    const b = await page.context().browser().newPage();
+    try {
+        b.setDefaultTimeout(5000);
+        await login(b, 'dashboard-owner-b');
+        assert.equal(new URL(b.url()).pathname, '/app');
+        await text(b, 'Projects (1)').waitFor();
+        await text(b, 'Assignments (0)').waitFor();
+        await text(b, '0 of 3 tasks completed').waitFor();
+        await text(b, '0 of 1 milestones completed').waitFor();
+        const bRows = b.getByRole('region', { name: 'Task deadlines' }).getByRole('listitem');
+        await text(bRows.nth(0), 'B Overdue').waitFor();
+        await text(bRows.nth(1), 'B Upcoming').waitFor();
+        assert.equal(await bRows.count(), 2);
+        assert.doesNotMatch(await b.locator('body').innerText(), /A Overdue|A Today|A Soon|A Capstone|A{96}/);
+        assert.doesNotMatch(await page.locator('body').innerText(), /B Overdue|B Upcoming|B Undated|B Studio/);
+    } finally {
+        await b.close();
+    }
+
+    await signOut(page);
+    const signedOut = await page.goto(new URL('/app', origin).href);
+    assert.equal(new URL(page.url()).pathname, '/Account/Login');
+    assert.doesNotMatch(await signedOut.text(), /A Overdue|A Today|A Soon|tasks completed|milestones completed/);
+    await login(page, 'dashboard-owner-a');
+    await text(page, '2 of 4 tasks completed').waitFor();
+    await text(page, '2 of 2 milestones completed').waitFor();
+    await signOut(page);
+
+    await login(page, 'dashboard-empty');
+    await text(page, '0 of 0 tasks completed').waitFor();
+    await text(page, '0%').waitFor();
+    await text(page, 'Add a task inside a Project to start tracking progress.').waitFor();
+    await text(page, 'No overdue tasks').waitFor();
+    await text(page, 'No tasks due today or later').waitFor();
+}
+
+async function focusWithTab(page, target) {
+    for (let step = 0; step < 30; step++) {
+        await page.keyboard.press('Tab');
+        if (await target.evaluate(el => el === document.activeElement)) return;
+    }
+    assert.fail('Control must be reachable via Tab');
+}
+
+async function assertVisibleFocus(target) {
+    assert.equal(await target.evaluate(el => el.matches(':focus-visible')), true);
+    assert.notEqual(await target.evaluate(el => getComputedStyle(el).outlineStyle), 'none');
+}
+
+async function heldReadStarted(page) {
+    const loading = page.getByRole('status').filter({ hasText: 'Loading dashboard…' });
+    await loading.waitFor();
+    assert.equal(await loading.isVisible(), true);
+    assert.equal(await text(page, '1 of 4 tasks completed').count(), 0);
+    const input = createInterface({ input: process.stdin });
+    try {
+        console.log('loading-visible');
+        const [message] = await once(input, 'line');
+        assert.equal(message, 'read-started');
+    } finally {
+        input.close();
+        process.stdin.pause();
+    }
+}
+
+async function verifyRecovery(page, phone) {
+    await login(page, 'dashboard-owner-a');
+    await heldReadStarted(page);
+
+    await text(page, 'Could not load the dashboard. Please try again.').waitFor();
+    assert.doesNotMatch(await page.locator('body').innerText(),
+        /Synthetic dashboard storage diagnostic|tasks completed|milestones completed|No overdue tasks/);
+    const retry = page.getByRole('button', { name: 'Retry', exact: true });
+    await focusWithTab(page, retry);
+    await assertVisibleFocus(retry);
+    await page.keyboard.press('Enter');
+    await text(page, '1 of 4 tasks completed').waitFor();
+    await text(page, '25%').waitFor();
+
+    const project = page.locator('.dashboard-deadlines').getByRole('link').first();
+    await focusWithTab(page, project);
+    await assertVisibleFocus(project);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    if (phone) {
+        const lineCount = await project.evaluate(el => {
+            const title = document.createRange();
+            title.selectNodeContents(el);
+            return title.getClientRects().length;
+        });
+        assert.ok(lineCount > 1, 'The long Project title should wrap on a phone.');
+    }
+    const cards = await Promise.all(['Work Items', 'Task progress', 'Milestones'].map(name =>
+        page.getByRole('heading', { name, exact: true }).boundingBox()));
+    assert.equal(phone ? cards[0].y < cards[1].y && cards[1].y < cards[2].y
+        : cards.every(card => card.y === cards[0].y), true);
+    const projectPath = await project.getAttribute('href');
+    await page.keyboard.press('Enter');
+    await page.waitForURL(url => url.pathname === projectPath);
+    await page.getByRole('heading', { name: 'A'.repeat(96), exact: true }).waitFor();
+
+    if (phone) {
+        const toggle = page.getByRole('button', { name: 'Toggle navigation menu' });
+        await focusWithTab(page, toggle);
+        await page.keyboard.press('Enter');
+        await page.locator('.mud-drawer--open').waitFor();
+    }
+    const link = drawer(page).getByRole('link', { name: 'Dashboard', exact: true });
+    await drawer(page).locator('a[href="/app"]:not(.active)').waitFor();
+    await focusWithTab(page, link);
+    await page.keyboard.press('Enter');
+    await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor();
+    await text(page, '1 of 4 tasks completed').waitFor();
+}
+
+async function verifyCancellation(page) {
+    await login(page, 'dashboard-owner-a');
+    await heldReadStarted(page);
+    await drawer(page).getByRole('link', { name: 'Home', exact: true }).click();
+    await text(page, 'Organize coursework and projects with clarity.').waitFor();
+    assert.equal(await text(page, '1 of 4 tasks completed').count(), 0);
+    await dashboard(page);
+    await text(page, '1 of 4 tasks completed').waitFor();
+}
+
+async function run() {
+    const browser = await chromium.launch();
+    try {
+        const phone = scenario === 'recover-phone';
+        const page = await browser.newPage({ viewport: phone ? { width: 375, height: 812 } : { width: 1280, height: 900 } });
+        page.setDefaultTimeout(5000);
+        if (scenario === 'missing-claim') {
+            await page.setExtraHTTPHeaders({ 'X-Test-UserName': 'same-display-name' });
+            await page.goto(new URL('/app', origin).href);
+            await text(page, 'Sign in to access your workspace.').waitFor();
+            assert.doesNotMatch(await page.locator('body').innerText(), /tasks completed|milestones completed/);
+        } else if (scenario === 'recover' || phone) {
+            await verifyRecovery(page, phone);
+        } else if (scenario === 'cancel') {
+            await verifyCancellation(page);
+        } else {
+            assert.equal(scenario, 'summary');
+            await verifySummary(page);
+        }
+    } finally {
+        await browser.close();
+    }
+}
+
+run().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});

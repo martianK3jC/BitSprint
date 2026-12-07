@@ -40,6 +40,46 @@ public sealed class WorkspaceRouteOfflineTests
     }
 
     [Fact]
+    public async Task DashboardPrerenderAndAnonymousChallengeNeverReadWorkspaceData()
+    {
+        var contextOpens = 0;
+        var faultingFactory = new WorkItemServiceOfflineTests.FaultingDbContextFactory(() =>
+        {
+            Interlocked.Increment(ref contextOpens);
+            return new InvalidOperationException("Dashboard data must load interactively.");
+        });
+        await using var factory = new WorkspaceOfflineFactory(services =>
+        {
+            services.RemoveAll<IDbContextFactory<PostgresIdentityDbContext>>();
+            services.AddSingleton<IDbContextFactory<PostgresIdentityDbContext>>(faultingFactory);
+            services.AddAuthentication(options => options.DefaultAuthenticateScheme = TestHeaderAuthHandler.SchemeName)
+                .AddScheme<AuthenticationSchemeOptions, TestHeaderAuthHandler>(TestHeaderAuthHandler.SchemeName, _ => { });
+        });
+        using var anonymous = factory.CreateNoRedirectClient();
+        using var challenge = await anonymous.GetAsync("/app");
+        Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
+        Assert.StartsWith("/Account/Login", challenge.Headers.Location!.AbsolutePath);
+        Assert.DoesNotContain("Dashboard", await challenge.Content.ReadAsStringAsync());
+
+        using var a = factory.CreateAuthenticatedClient("dashboard-owner-a", "same-display-name");
+        using var b = factory.CreateAuthenticatedClient("dashboard-owner-b", "same-display-name");
+        using var missingClaim = factory.CreateNoRedirectClient();
+        missingClaim.DefaultRequestHeaders.Add(TestHeaderAuthHandler.UserNameHeader, "same-display-name");
+        foreach (var client in new[] { a, b, missingClaim })
+        {
+            using var response = await client.GetAsync("/app");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var html = await response.Content.ReadAsStringAsync();
+            Assert.Matches(@"<h1[^>]*>Dashboard</h1>", html);
+            Assert.DoesNotContain("tasks completed", html);
+            Assert.DoesNotContain("A Overdue", html);
+            Assert.DoesNotContain("B Overdue", html);
+        }
+
+        Assert.Equal(0, contextOpens);
+    }
+
+    [Fact]
     public async Task PublicLandingUsesMudBlazorWithoutBootstrapAndExposesNoProtectedData()
     {
         await using var factory = new WorkspaceOfflineFactory();
@@ -110,10 +150,13 @@ public sealed class WorkspaceRouteOfflineTests
         using var clientA = factory.CreateAuthenticatedClient(ownerA, "student_a");
         using var clientB = factory.CreateAuthenticatedClient(ownerB, "student_b");
 
-        // /app redirects signed-in user to /app/work-items
-        using var appRedirect = await clientA.GetAsync("/app");
-        Assert.Equal(HttpStatusCode.Redirect, appRedirect.StatusCode);
-        Assert.Equal("/app/work-items", appRedirect.Headers.Location?.AbsolutePath);
+        using var dashboard = await clientA.GetAsync("/app");
+        Assert.True(dashboard.StatusCode == HttpStatusCode.OK,
+            $"Expected dashboard HTTP 200, got {dashboard.StatusCode} to {dashboard.Headers.Location}.");
+        var dashboardHtml = await dashboard.Content.ReadAsStringAsync();
+        Assert.Matches(@"<h1[^>]*>Dashboard</h1>", dashboardHtml);
+        Assert.Contains("Toggle navigation menu", dashboardHtml);
+        Assert.Contains("Work Items", dashboardHtml);
 
         // /auth preserves Feature 001 route and inherits MudBlazor shell
         using var authPage = await clientA.GetAsync("/auth");
@@ -260,23 +303,21 @@ public sealed class WorkspaceRouteOfflineTests
 
         protected override Task<AuthenticateResult> HandleAuthenticateAsync()
         {
-            if (!Request.Headers.TryGetValue(UserIdHeader, out var userIdValues)
-                || string.IsNullOrWhiteSpace(userIdValues.ToString()))
+            var userId = Request.Headers[UserIdHeader].ToString();
+            var userName = Request.Headers[UserNameHeader].ToString();
+            if (string.IsNullOrWhiteSpace(userId) && string.IsNullOrWhiteSpace(userName))
             {
                 return Task.FromResult(AuthenticateResult.NoResult());
             }
 
-            var userId = userIdValues.ToString();
-            var userName = Request.Headers.TryGetValue(UserNameHeader, out var nameValues)
-                ? nameValues.ToString()
-                : userId;
-
             var identity = new ClaimsIdentity(
-                [
-                    new Claim(ClaimTypes.NameIdentifier, userId),
-                    new Claim(ClaimTypes.Name, userName),
-                ],
+                [new Claim(ClaimTypes.Name, string.IsNullOrWhiteSpace(userName) ? userId : userName)],
                 SchemeName);
+            if (!string.IsNullOrWhiteSpace(userId))
+            {
+                identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, userId));
+            }
+
             var ticket = new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName);
             return Task.FromResult(AuthenticateResult.Success(ticket));
         }

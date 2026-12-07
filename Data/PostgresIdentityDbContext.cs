@@ -1,6 +1,7 @@
 using BitSprint.Models;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace BitSprint.Data;
 
@@ -12,6 +13,15 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
     public DbSet<WorkItem> WorkItems => Set<WorkItem>();
     public DbSet<TaskItem> TaskItems => Set<TaskItem>();
     public DbSet<Milestone> Milestones => Set<Milestone>();
+
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+    {
+        // These events can expose SQL, connection targets, or provider exceptions.
+        // Handled storage failures are logged by the application with sanitized details.
+        optionsBuilder.ConfigureWarnings(warnings => warnings
+            .Ignore(RelationalEventId.CommandError, RelationalEventId.ConnectionError)
+            .Ignore(CoreEventId.QueryIterationFailed));
+    }
 
     protected override void OnModelCreating(ModelBuilder builder)
     {

@@ -2,6 +2,7 @@
 
 @using System.ComponentModel.DataAnnotations
 @using Microsoft.AspNetCore.Identity
+@using Microsoft.AspNetCore.WebUtilities
 @using BitSprint.Data
 
 @inject SignInManager<ApplicationUser> SignInManager
@@ -43,7 +44,7 @@
 </div>
 <p>
     Don't have access to your authenticator device? You can
-    <a href="Account/LoginWithRecoveryCode?ReturnUrl=@ReturnUrl">log in with a recovery code</a>.
+    <a href="@RecoveryCodeUrl">log in with a recovery code</a>.
 </p>
 
 @code {
@@ -58,6 +59,9 @@
 
     [SupplyParameterFromQuery]
     private bool RememberMe { get; set; }
+
+    private string RecoveryCodeUrl => QueryHelpers.AddQueryString(
+        "Account/LoginWithRecoveryCode", "ReturnUrl", ReturnUrl ?? "");
 
     protected override async Task OnInitializedAsync()
     {

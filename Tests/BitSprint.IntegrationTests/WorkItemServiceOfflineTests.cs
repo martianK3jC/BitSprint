@@ -421,11 +421,13 @@ public sealed class WorkItemServiceOfflineTests
         public PostgresIdentityDbContext CreateDbContext() => new TestSqlitePostgresContext(_options);
 
         public PostgresIdentityDbContext CreateDbContext(
-            Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors)
+            Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor[] interceptors,
+            Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null)
         {
             var options = new DbContextOptionsBuilder<PostgresIdentityDbContext>()
                 .UseSqlite(_connection)
                 .AddInterceptors(interceptors)
+                .UseLoggerFactory(loggerFactory)
                 .Options;
             return new TestSqlitePostgresContext(options);
         }

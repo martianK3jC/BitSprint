@@ -1,13 +1,150 @@
 @page "/app"
+@using System.Globalization
+@using System.Security.Claims
 @using Microsoft.AspNetCore.Authorization
 @attribute [Authorize]
-@inject NavigationManager NavigationManager
+@implements IDisposable
+@inject DashboardService DashboardService
 
-<PageTitle>Workspace — BitSprint</PageTitle>
+<PageTitle>Dashboard — BitSprint</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-4">Dashboard</MudText>
+
+@if (_result is null)
+{
+    <p role="status">Loading dashboard…</p>
+}
+else if (_result.Summary is { } summary)
+{
+    <MudGrid Spacing="3" Class="mb-4">
+        <MudItem xs="12" md="4">
+            <MudPaper Outlined="true" Elevation="0" Class="pa-4 h-100">
+                <MudText Typo="Typo.h6" HtmlTag="h2">Work Items</MudText>
+                <MudText>Projects (@summary.ProjectCount)</MudText>
+                <MudText>Assignments (@summary.AssignmentCount)</MudText>
+                <MudLink Href="/app/work-items">View Work Items</MudLink>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" md="4">
+            <MudPaper Outlined="true" Elevation="0" Class="pa-4 h-100">
+                <MudText Typo="Typo.h6" HtmlTag="h2">Task progress</MudText>
+                <MudText>@summary.TaskProgress.DoneCount of @summary.TaskProgress.TotalCount tasks completed</MudText>
+                <MudText>@(summary.TaskProgress.Percent)%</MudText>
+                <MudProgressLinear Value="@summary.TaskProgress.Percent" Color="Color.Primary"
+                                   aria-label="Task progress" Class="my-2" />
+                @if (summary.TaskProgress.TotalCount == 0)
+                {
+                    <MudText Typo="Typo.body2">Add a task inside a Project to start tracking progress.</MudText>
+                }
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" md="4">
+            <MudPaper Outlined="true" Elevation="0" Class="pa-4 h-100">
+                <MudText Typo="Typo.h6" HtmlTag="h2">Milestones</MudText>
+                <MudText>@summary.Milestones.CompletedCount of @summary.Milestones.TotalCount milestones completed</MudText>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+
+    <section aria-labelledby="dashboard-deadlines">
+        <MudText Typo="Typo.h5" HtmlTag="h2" id="dashboard-deadlines" Class="mb-3">Task deadlines</MudText>
+        @DeadlineSection("Overdue", "No overdue tasks", summary.Overdue)
+        @DeadlineSection("Due today and later", "No tasks due today or later", summary.DueTodayAndLater)
+    </section>
+}
+else if (_result.Status == DashboardReadStatus.Denied)
+{
+    <MudAlert Severity="Severity.Warning">Sign in to access your workspace.</MudAlert>
+}
+
+else
+{
+    <div class="dashboard-error">
+        <MudAlert Severity="Severity.Error">Could not load the dashboard. Please try again.</MudAlert>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-3" OnClick="LoadAsync">Retry</MudButton>
+    </div>
+}
 
 @code {
-    protected override void OnInitialized()
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationStateTask { get; set; } = default!;
+
+    private readonly CancellationTokenSource _pageLifetime = new();
+    private DashboardReadResult? _result;
+    private bool _loadInProgress;
+    private bool _disposed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        NavigationManager.NavigateTo("/app/work-items", replace: true);
+        if (firstRender)
+        {
+            await LoadAsync();
+            if (!_disposed)
+            {
+                StateHasChanged();
+            }
+        }
     }
+
+    private async Task LoadAsync()
+    {
+        if (_disposed || _loadInProgress)
+        {
+            return;
+        }
+
+        _loadInProgress = true;
+        _result = null;
+        var cancellationToken = _pageLifetime.Token;
+        try
+        {
+            var user = (await AuthenticationStateTask).User;
+            cancellationToken.ThrowIfCancellationRequested();
+            var ownerId = user.Identity?.IsAuthenticated == true ? user.FindFirstValue(ClaimTypes.NameIdentifier) : null;
+            var result = await DashboardService.ReadAsync(ownerId, cancellationToken);
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                _result = result;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _loadInProgress = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _pageLifetime.Cancel();
+        _pageLifetime.Dispose();
+    }
+
+    private RenderFragment DeadlineSection(string heading, string emptyMessage, IReadOnlyList<DashboardDeadline> deadlines) =>
+        @<MudPaper Outlined="true" Elevation="0" Class="pa-4 mb-3">
+            <MudText Typo="Typo.h6" HtmlTag="h3">@heading (@deadlines.Count)</MudText>
+            @if (deadlines.Count == 0)
+            {
+                <MudText Typo="Typo.body2">@emptyMessage</MudText>
+            }
+            else
+            {
+                <ul class="dashboard-deadlines">
+                    @foreach (var row in deadlines)
+                    {
+                        <li @key="row.TaskId">
+                            <MudText Typo="Typo.body1" Class="font-weight-medium">@row.TaskTitle</MudText>
+                            <MudLink Href="@($"/app/work-items/{row.ProjectId}")">@row.ProjectTitle</MudLink>
+                            <MudText Typo="Typo.body2">
+                                <time datetime="@row.DueDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)">@row.DueDate.ToString("MMM d, yyyy", CultureInfo.CurrentCulture)</time>
+                                · @row.UrgencyLabel
+                            </MudText>
+                        </li>
+                    }
+                </ul>
+            }
+        </MudPaper>;
 }

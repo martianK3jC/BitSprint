@@ -850,6 +850,50 @@ public sealed class AccountRequestOfflineTests
     }
 
     [Theory]
+    [InlineData("", "/app", false)]
+    [InlineData("/app/work-items?filter=project&sort=due", "/app/work-items?filter=project&sort=due", false)]
+    [InlineData("", "/app", true)]
+    [InlineData("/app/work-items?filter=project&sort=due", "/app/work-items?filter=project&sort=due", true)]
+    public async Task ConfirmedLoginPreservesWorkspaceDestination(string returnUrl, string expected, bool twoFactor)
+    {
+        var fixture = new AccountFixture();
+        fixture.User.EmailConfirmed = true;
+        fixture.User.TwoFactorEnabled = twoFactor;
+        fixture.User.PasswordHash = new PasswordHasher<ApplicationUser>().HashPassword(fixture.User, AccountFixture.Password);
+        await using var app = new OfflineApp(account: fixture);
+        using var client = app.CreateClient(new() { BaseAddress = new Uri(Origin), AllowAutoRedirect = false });
+
+        using var response = await PostAsync(client, QueryHelpers.AddQueryString("/Account/Login", "returnUrl", returnUrl), new()
+        {
+            ["_handler"] = "login",
+            ["Input.Email"] = fixture.User.Email!,
+            ["Input.Password"] = AccountFixture.Password,
+        });
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var location = new Uri(new Uri(Origin), response.Headers.Location!);
+        var scheme = twoFactor ? IdentityConstants.TwoFactorUserIdScheme : IdentityConstants.ApplicationScheme;
+        var cookieName = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>().Get(scheme).Cookie.Name;
+        Assert.Contains(response.Headers.GetValues("Set-Cookie"),
+            value => SetCookieHeaderValue.Parse(value).Name.Value == cookieName);
+
+        if (!twoFactor)
+        {
+            Assert.Equal(expected, location.PathAndQuery);
+            return;
+        }
+
+        Assert.Equal("/Account/LoginWith2fa", location.AbsolutePath);
+        Assert.Equal(expected, QueryHelpers.ParseQuery(location.Query)["returnUrl"].ToString());
+        var page = await client.GetStringAsync(location);
+        var recovery = System.Text.RegularExpressions.Regex.Match(page,
+            @"href=""(?<link>Account/LoginWithRecoveryCode[^""]*)""");
+        Assert.True(recovery.Success);
+        var recoveryUrl = new Uri(new Uri(Origin), WebUtility.HtmlDecode(recovery.Groups["link"].Value));
+        Assert.Equal(expected, QueryHelpers.ParseQuery(recoveryUrl.Query)["returnUrl"].ToString());
+    }
+
+    [Theory]
     [InlineData("missing")]
     [InlineData("malformed")]
     [InlineData("invalid")]
@@ -1874,7 +1918,7 @@ public sealed class AccountRequestOfflineTests
         }
     }
 
-    private sealed class CapturingLoggerProvider : ILoggerProvider
+    internal sealed class CapturingLoggerProvider : ILoggerProvider
     {
         public ConcurrentQueue<string> Messages { get; } = new();
         public ILogger CreateLogger(string categoryName) => new CapturingLogger(categoryName, Messages);
@@ -1888,7 +1932,7 @@ public sealed class AccountRequestOfflineTests
                 Func<TState, Exception?, string> formatter)
             {
                 if (!IsEnabled(logLevel)) return;
-                messages.Enqueue($"{category}: {formatter(state, exception)} {exception?.Message}");
+                messages.Enqueue($"{category}: {formatter(state, exception)} {exception}");
             }
         }
     }
@@ -1973,6 +2017,9 @@ public sealed class AccountRequestOfflineTests
         : UserStore<ApplicationUser>(context)
     {
         private ApplicationUser? trackedUser;
+
+        public override Task<string?> GetAuthenticatorKeyAsync(ApplicationUser user, CancellationToken cancellationToken = default) =>
+            Task.FromResult(user.TwoFactorEnabled ? "JBSWY3DPEHPK3PXP" : null);
 
         public override Task<ApplicationUser?> FindByEmailAsync(string normalizedEmail, CancellationToken cancellationToken = default)
         {
