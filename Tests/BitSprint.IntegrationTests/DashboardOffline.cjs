@@ -211,6 +211,61 @@ async function verifyCancellation(page) {
     await text(page, '1 of 4 tasks completed').waitFor();
 }
 
+async function verifyCalendar(page) {
+    const circuit = page.waitForEvent('websocket', socket => socket.url().includes('/_blazor'));
+    await login(page, 'dashboard-owner-a', '/app/work-items');
+    await circuit;
+    await page.waitForLoadState('networkidle');
+    await page.getByRole('link', { name: 'A Capstone', exact: true }).waitFor();
+
+    async function create(open, titleLabel, title, submit) {
+        console.error('Calendar probe:', title);
+        await page.getByRole('button', { name: open, exact: true }).first().click();
+        const dialog = page.locator('.mud-dialog:visible');
+        try {
+            await dialog.waitFor();
+            console.error('Dialog contents:', await dialog.innerText());
+            const titleInput = dialog.locator('.mud-dialog-content input:not([type=hidden])').first();
+            await titleInput.waitFor();
+            console.error('Title input for', titleLabel, ':', await titleInput.evaluate(el => el.outerHTML));
+            await titleInput.fill(title);
+        } catch (error) {
+            console.error('Visible dialog count:', await dialog.count());
+            console.error('Page text:', await page.locator('body').innerText());
+            throw error;
+        }
+        const picker = dialog.locator('.mud-picker').filter({ has: page.locator('input') });
+        await picker.locator('.mud-input-adornment').click();
+        const calendar = page.locator('.mud-picker-calendar:visible');
+        await calendar.waitFor();
+        console.error('Calendar contents:', await calendar.innerText());
+        const day = calendar.locator('button.mud-picker-calendar-day:not(.mud-adjacent-month):not(.mud-hidden):visible').filter({ hasText: /^\s*7\s*$/ });
+        console.error('Matching day buttons:', await day.count());
+        if (await day.count() === 1) console.error('Day markup:', await day.evaluate(el => el.outerHTML));
+        await day.click();
+        const input = picker.locator('input');
+        await input.waitFor();
+        // Blazor Server processes the click asynchronously over its circuit.
+        const expectedDate = '2026-12-07';
+        const deadline = Date.now() + 5000;
+        let actualDate = await input.inputValue();
+        while (actualDate !== expectedDate && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+            actualDate = await input.inputValue();
+        }
+        console.error('Date after click:', JSON.stringify(actualDate));
+        assert.equal(actualDate, expectedDate, 'Calendar must select the fixture Manila date');
+        await dialog.getByRole('button', { name: submit, exact: true }).click();
+        await dialog.waitFor({ state: 'hidden' });
+    }
+
+    await create('New Work Item', 'Title', 'Calendar probe project', 'Create');
+    await page.getByRole('link', { name: 'Calendar probe project', exact: true }).click();
+    await page.waitForLoadState('networkidle');
+    await create('Create Task', 'Task Title', 'Calendar probe task', 'Create Task');
+    await create('Add Milestone', 'Milestone Title', 'Calendar probe milestone', 'Add Milestone');
+}
+
 async function run() {
     const browser = await chromium.launch();
     try {
@@ -224,6 +279,8 @@ async function run() {
             assert.doesNotMatch(await page.locator('body').innerText(), /tasks completed|milestones completed/);
         } else if (scenario === 'recover' || phone) {
             await verifyRecovery(page, phone);
+        } else if (scenario === 'calendar') {
+            await verifyCalendar(page);
         } else if (scenario === 'cancel') {
             await verifyCancellation(page);
         } else {

@@ -54,17 +54,15 @@
                 <MudDatePicker @ref="_dueDatePicker"
                                Label="Due Date (optional)"
                                Variant="Variant.Outlined"
-                               Editable="true"
-                               ImmediateText="true"
+                               Editable="false"
+                               AutoClose="true"
                                Clearable="true"
                                DateFormat="yyyy-MM-dd"
                                Placeholder="yyyy-MM-dd"
                                IsDateDisabledFunc="IsPastDateDisabled"
-                               PickerOpened="OnDatePickerOpened"
-                               PickerClosed="OnDatePickerClosed"
                                Validation="@(new Func<DateTime?, string?>(ValidateDueDate))"
-                               TextChanged="OnDueDateTextChanged"
-                               @bind-Date="_dueDateValue"
+                               Date="@_dueDateValue"
+                               DateChanged="OnDueDateChanged"
                                Disabled="_isSaving" />
             </MudStack>
         </MudForm>
@@ -95,12 +93,10 @@
     private WorkItemType _type = WorkItemType.Project;
     private string? _description;
     private DateTime? _dueDateValue;
-    private string? _dueDateText;
     private bool _isSaving;
     private string? _errorBanner;
     private Dictionary<string, string> _fieldErrors = new(StringComparer.Ordinal);
     private DateOnly _manilaToday;
-    private bool _isDatePickerOpen;
 
     private bool IsEditMode => ExistingItem is not null;
 
@@ -113,12 +109,10 @@
             _type = ExistingItem.Type;
             _description = ExistingItem.Description;
             _dueDateValue = ExistingItem.DueDate?.ToDateTime(TimeOnly.MinValue);
-            _dueDateText = ExistingItem.DueDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         }
     }
 
     private bool IsPastDateDisabled(DateTime date) =>
-        _isDatePickerOpen &&
         !WorkItemValidator.IsDueDateAllowedForPicker(DateOnly.FromDateTime(date), _manilaToday, ExistingItem?.DueDate);
 
     private string? ValidateDueDate(DateTime? value)
@@ -151,15 +145,11 @@
         _fieldErrors.Remove(nameof(WorkItem.Description));
     }
 
-    private void OnDueDateTextChanged(string? value)
+    private void OnDueDateChanged(DateTime? value)
     {
-        _dueDateText = value;
+        _dueDateValue = value;
         _errorBanner = null;
     }
-
-    private void OnDatePickerOpened() => _isDatePickerOpen = true;
-
-    private void OnDatePickerClosed() => _isDatePickerOpen = false;
 
     private string? ValidateTitle(string? value)
     {
@@ -214,7 +204,7 @@
             await _form.ValidateAsync();
         }
 
-        if (!WorkItemValidator.TryParsePickerDueDate(_dueDateText, _manilaToday, ExistingItem?.DueDate, out var dueDate, out var dueDateError))
+        if (!WorkItemValidator.TryParsePickerDueDate(_dueDateValue?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), _manilaToday, ExistingItem?.DueDate, out var dueDate, out var dueDateError))
         {
             _errorBanner = dueDateError;
             return;
@@ -239,10 +229,6 @@
             _errorBanner = "Your session is no longer active. Sign in again to save changes.";
             return;
         }
-
-        dueDate ??= _dueDateValue.HasValue
-            ? DateOnly.FromDateTime(_dueDateValue.Value)
-            : null;
 
         var input = new WorkItemInput(_title, _type, _description, dueDate);
 

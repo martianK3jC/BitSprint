@@ -28,6 +28,18 @@ public sealed class DashboardBrowserOfflineTests
     internal static readonly DateTimeOffset UtcNow = new(2026, 12, 7, 2, 0, 0, TimeSpan.Zero);
 
     [OfflineBrowserFact]
+    public async Task CalendarSelectsManilaToday()
+    {
+        await using var store = await Store.CreateAsync(OwnerA, OwnerB, EmptyOwner);
+        await SeedAsync(store);
+        await RunBrowserAsync(store, "calendar");
+        await using var db = store.CreateDbContext();
+        Assert.Equal(Today, (await db.WorkItems.SingleAsync(x => x.Title == "Calendar probe project")).DueDate);
+        Assert.Equal(Today, (await db.TaskItems.SingleAsync(x => x.Title == "Calendar probe task")).DueDate);
+        Assert.Equal(Today, (await db.Milestones.SingleAsync(x => x.Title == "Calendar probe milestone")).TargetDate);
+    }
+
+    [OfflineBrowserFact]
     public async Task DashboardReflectsSavedChanges()
     {
         await using var store = await Store.CreateAsync(OwnerA, OwnerB, EmptyOwner);

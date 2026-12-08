@@ -34,17 +34,15 @@
                                Variant="Variant.Outlined"
                                Required="true"
                                RequiredError="Target date is required."
-                               Editable="true"
-                               ImmediateText="true"
+                               Editable="false"
+                               AutoClose="true"
                                Clearable="false"
                                DateFormat="yyyy-MM-dd"
                                Placeholder="yyyy-MM-dd"
                                IsDateDisabledFunc="IsPastDateDisabled"
-                               PickerOpened="OnDatePickerOpened"
-                               PickerClosed="OnDatePickerClosed"
                                Validation="@(new Func<DateTime?, string?>(ValidateTargetDate))"
-                               TextChanged="OnTargetDateTextChanged"
-                               @bind-Date="_targetDateValue"
+                               Date="@_targetDateValue"
+                               DateChanged="OnTargetDateChanged"
                                Disabled="_isSaving" />
             </MudStack>
         </MudForm>
@@ -76,12 +74,10 @@
     private MudDatePicker? _targetDatePicker;
     private string _title = string.Empty;
     private DateTime? _targetDateValue;
-    private string? _targetDateText;
     private bool _isSaving;
     private string? _errorBanner;
     private Dictionary<string, string> _fieldErrors = new(StringComparer.Ordinal);
     private DateOnly _manilaToday;
-    private bool _isDatePickerOpen;
 
     private bool IsEditMode => ExistingMilestone is not null;
 
@@ -92,12 +88,10 @@
         {
             _title = ExistingMilestone.Title;
             _targetDateValue = ExistingMilestone.TargetDate.ToDateTime(TimeOnly.MinValue);
-            _targetDateText = ExistingMilestone.TargetDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
     }
 
     private bool IsPastDateDisabled(DateTime date) =>
-        _isDatePickerOpen &&
         !MilestoneValidator.IsTargetDateAllowedForPicker(
             DateOnly.FromDateTime(date),
             _manilaToday,
@@ -129,21 +123,12 @@
         _fieldErrors.Remove(nameof(Milestone.Title));
     }
 
-    private void OnTargetDateTextChanged(string? value)
+    private void OnTargetDateChanged(DateTime? value)
     {
-        _targetDateText = value;
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            _targetDateValue = null;
-        }
-
+        _targetDateValue = value;
         _fieldErrors.Remove(nameof(Milestone.TargetDate));
         _errorBanner = null;
     }
-
-    private void OnDatePickerOpened() => _isDatePickerOpen = true;
-
-    private void OnDatePickerClosed() => _isDatePickerOpen = false;
 
     private string? ValidateTitle(string? value)
     {
@@ -178,7 +163,7 @@
             await _form.ValidateAsync();
         }
 
-        var effectiveText = _targetDateText ?? _targetDateValue?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var effectiveText = _targetDateValue?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         if (!MilestoneValidator.TryParsePickerTargetDate(
                 effectiveText,
                 _manilaToday,
