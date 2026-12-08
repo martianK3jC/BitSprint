@@ -7,7 +7,8 @@ public sealed record ValidatedTaskItemInput(
     WorkTaskStatus Status,
     WorkTaskPriority Priority,
     string? Description,
-    DateOnly? DueDate);
+    DateOnly? DueDate,
+    TimeOnly? DueTime);
 
 public sealed record TaskItemValidationResult(
     bool IsValid,
@@ -80,6 +81,15 @@ public static class TaskItemValidator
             }
         }
 
+        if (input.DueTime.HasValue && !input.DueDate.HasValue)
+        {
+            errors[nameof(TaskItem.DueTime)] = "Choose a date before setting a time.";
+        }
+        else if (input.DueTime is { } selectedTime && selectedTime.Ticks % TimeSpan.TicksPerMinute != 0)
+        {
+            errors[nameof(TaskItem.DueTime)] = "Choose hours and minutes only.";
+        }
+
         if (errors.Count > 0)
         {
             return new TaskItemValidationResult(false, null, errors);
@@ -87,7 +97,7 @@ public static class TaskItemValidator
 
         return new TaskItemValidationResult(
             true,
-            new ValidatedTaskItemInput(trimmedTitle, input.Status, input.Priority, normalizedDescription, input.DueDate),
+            new ValidatedTaskItemInput(trimmedTitle, input.Status, input.Priority, normalizedDescription, input.DueDate, input.DueTime),
             errors);
     }
 
@@ -123,6 +133,18 @@ public static class TaskItemValidator
         }
 
         return (TaskUrgency.Upcoming, "Upcoming");
+    }
+
+    public static (TaskUrgency Urgency, string Label) ComputeUrgency(
+        WorkTaskStatus status, DateOnly? dueDate, TimeOnly? dueTime, DateTime manilaNow)
+    {
+        var result = ComputeUrgency(status, dueDate, DateOnly.FromDateTime(manilaNow));
+        if (result.Urgency == TaskUrgency.DueToday && dueTime.HasValue
+            && TimeOnly.FromDateTime(manilaNow) > dueTime.Value)
+        {
+            return (TaskUrgency.Overdue, "Overdue");
+        }
+        return result;
     }
 
     public static ProjectTaskProgress ComputeProgress(int totalCount, int doneCount, int inProgressCount)

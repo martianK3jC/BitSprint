@@ -41,15 +41,17 @@ public sealed class MilestoneService(
                     && m.WorkItem.OwnerId == ownerId
                     && m.WorkItem.Type == WorkItemType.Project)
                 .OrderBy(m => m.TargetDate)
+                .ThenBy(m => m.TargetTime == null ? 1 : 0)
+                .ThenBy(m => m.TargetTime)
                 .ThenBy(m => m.CreatedAtUtc)
                 .ThenBy(m => m.Id)
                 .ToListAsync(cancellationToken);
 
             var completedCount = entities.Count(m => m.IsCompleted);
             var counts = new MilestoneCounts(entities.Count, completedCount);
-            var manilaToday = MilestoneValidator.GetManilaToday(timeProvider);
+            var manilaNow = WorkItemValidator.GetManilaNow(timeProvider);
             var summaries = entities
-                .Select(m => ToSummary(m, manilaToday))
+                .Select(m => ToSummary(m, manilaNow))
                 .ToList();
 
             return MilestoneOperationResult<MilestoneListSnapshot>.Ok(
@@ -103,6 +105,7 @@ public sealed class MilestoneService(
                 WorkItemId = workItemId,
                 Title = normalized.Title,
                 TargetDate = normalized.TargetDate,
+                TargetTime = normalized.TargetTime,
                 IsCompleted = false,
                 CompletedAtUtc = null,
                 CreatedAtUtc = now,
@@ -112,8 +115,8 @@ public sealed class MilestoneService(
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 
-            var manilaToday = MilestoneValidator.GetManilaToday(timeProvider);
-            return MilestoneOperationResult<MilestoneSummary>.Ok(ToSummary(entity, manilaToday));
+            var manilaNow = WorkItemValidator.GetManilaNow(timeProvider);
+            return MilestoneOperationResult<MilestoneSummary>.Ok(ToSummary(entity, manilaNow));
         }
         catch (DbUpdateConcurrencyException exception) when (exception.InnerException is not PostgresException)
         {
@@ -163,11 +166,12 @@ public sealed class MilestoneService(
             var normalized = validation.Normalized;
             entity.Title = normalized.Title;
             entity.TargetDate = normalized.TargetDate;
+            entity.TargetTime = normalized.TargetTime;
 
             await db.SaveChangesAsync(cancellationToken);
 
-            var manilaToday = MilestoneValidator.GetManilaToday(timeProvider);
-            return MilestoneOperationResult<MilestoneSummary>.Ok(ToSummary(entity, manilaToday));
+            var manilaNow = WorkItemValidator.GetManilaNow(timeProvider);
+            return MilestoneOperationResult<MilestoneSummary>.Ok(ToSummary(entity, manilaNow));
         }
         catch (DbUpdateConcurrencyException exception) when (exception.InnerException is not PostgresException)
         {
@@ -208,10 +212,10 @@ public sealed class MilestoneService(
                 return MilestoneOperationResult<MilestoneSummary>.Missing();
             }
 
-            var manilaToday = MilestoneValidator.GetManilaToday(timeProvider);
+            var manilaNow = WorkItemValidator.GetManilaNow(timeProvider);
             if (entity.IsCompleted == isCompleted)
             {
-                return MilestoneOperationResult<MilestoneSummary>.Ok(ToSummary(entity, manilaToday));
+                return MilestoneOperationResult<MilestoneSummary>.Ok(ToSummary(entity, manilaNow));
             }
 
             entity.IsCompleted = isCompleted;
@@ -219,7 +223,7 @@ public sealed class MilestoneService(
 
             await db.SaveChangesAsync(cancellationToken);
 
-            return MilestoneOperationResult<MilestoneSummary>.Ok(ToSummary(entity, manilaToday));
+            return MilestoneOperationResult<MilestoneSummary>.Ok(ToSummary(entity, manilaNow));
         }
         catch (DbUpdateConcurrencyException exception) when (exception.InnerException is not PostgresException)
         {
@@ -274,9 +278,9 @@ public sealed class MilestoneService(
         }
     }
 
-    private static MilestoneSummary ToSummary(Milestone entity, DateOnly manilaToday)
+    private static MilestoneSummary ToSummary(Milestone entity, DateTime manilaNow)
     {
-        var (state, label) = MilestoneValidator.ComputeState(entity.IsCompleted, entity.TargetDate, manilaToday);
+        var (state, label) = MilestoneValidator.ComputeState(entity.IsCompleted, entity.TargetDate, entity.TargetTime, manilaNow);
         return new MilestoneSummary(
             entity.Id,
             entity.WorkItemId,
@@ -286,6 +290,7 @@ public sealed class MilestoneService(
             entity.CompletedAtUtc,
             entity.CreatedAtUtc,
             state,
-            label);
+            label,
+            entity.TargetTime);
     }
 }

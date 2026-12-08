@@ -54,7 +54,7 @@
                             </MudChip>
                         </MudStack>
                         <MudText Typo="Typo.body2" Color="Color.Secondary">
-                            @(_item.DueDate.HasValue ? $"Due {_item.DueDate.Value:yyyy-MM-dd}" : "No due date set")
+                            @(_item.DueDate.HasValue ? $"Due {DeadlineTime.Format(_item.DueDate.Value, _item.DueTime)}" : "No due date set")
                         </MudText>
                     </MudStack>
 

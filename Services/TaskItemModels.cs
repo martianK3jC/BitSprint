@@ -17,7 +17,8 @@ public sealed record TaskItemInput(
     WorkTaskStatus Status = WorkTaskStatus.ToDo,
     WorkTaskPriority Priority = WorkTaskPriority.Medium,
     string? Description = null,
-    DateOnly? DueDate = null);
+    DateOnly? DueDate = null,
+    TimeOnly? DueTime = null);
 
 public sealed record TaskItemSummary(
     Guid Id,
@@ -31,7 +32,8 @@ public sealed record TaskItemSummary(
     string UrgencyLabel,
     DateTimeOffset? CompletedAtUtc,
     DateTimeOffset CreatedAtUtc,
-    DateTimeOffset UpdatedAtUtc);
+    DateTimeOffset UpdatedAtUtc,
+    TimeOnly? DueTime = null);
 
 public sealed record TaskBoardFilter(
     WorkTaskStatus? Status = null,

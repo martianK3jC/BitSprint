@@ -147,7 +147,7 @@ else
                             <MudText Typo="Typo.body1" Class="font-weight-medium">@row.TaskTitle</MudText>
                             <MudLink Href="@($"/app/work-items/{row.ProjectId}")">@row.ProjectTitle</MudLink>
                             <MudText Typo="Typo.body2">
-                                <time datetime="@row.DueDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)">@row.DueDate.ToString("MMM d, yyyy", CultureInfo.CurrentCulture)</time>
+                                <time datetime="@DeadlineTime.ToIso(row.DueDate, row.DueTime)">@DeadlineTime.Format(row.DueDate, row.DueTime, "MMM d, yyyy")</time>
                                 · @row.UrgencyLabel
                             </MudText>
                         </li>

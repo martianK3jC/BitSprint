@@ -8,7 +8,8 @@ public sealed record DashboardDeadline(
     Guid ProjectId,
     string ProjectTitle,
     DateOnly DueDate,
-    string UrgencyLabel);
+    string UrgencyLabel,
+    TimeOnly? DueTime = null);
 
 public sealed record DashboardSummary(
     int ProjectCount,

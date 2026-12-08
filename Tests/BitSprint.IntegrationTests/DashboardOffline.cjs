@@ -217,14 +217,14 @@ async function verifyCancellation(page) {
     await text(page, '1 of 4 tasks completed').waitFor();
 }
 
-async function verifyCalendar(page) {
+async function verifyCalendar(page, timed = false) {
     const circuit = page.waitForEvent('websocket', socket => socket.url().includes('/_blazor'));
     await login(page, 'dashboard-owner-a', '/app/work-items');
     await circuit;
     await page.waitForLoadState('networkidle');
     await page.getByRole('link', { name: 'A Capstone', exact: true }).waitFor();
 
-    async function create(open, titleLabel, title, submit) {
+    async function create(open, titleLabel, title, submit, time) {
         console.error('Calendar probe:', title);
         await page.getByRole('button', { name: open, exact: true }).first().click();
         const dialog = page.locator('.mud-dialog:visible');
@@ -261,15 +261,25 @@ async function verifyCalendar(page) {
         }
         console.error('Date after click:', JSON.stringify(actualDate));
         assert.equal(actualDate, expectedDate, 'Calendar must select the fixture Manila date');
+        if (timed) {
+            const field = dialog.locator('.deadline-time-field');
+            await field.getByRole('checkbox', { name: 'Set a deadline time' }).check();
+            const hour = field.getByLabel('Hour', { exact: true });
+            const minute = field.getByLabel('Minute', { exact: true });
+            const period = field.getByLabel('AM/PM', { exact: true });
+            await hour.selectOption(String(time[0]));
+            await minute.selectOption(String(time[1]));
+            await period.selectOption(time[2]);
+        }
         await dialog.getByRole('button', { name: submit, exact: true }).click();
         await dialog.waitFor({ state: 'hidden' });
     }
 
-    await create('New Work Item', 'Title', 'Calendar probe project', 'Create');
+    await create('New Work Item', 'Title', 'Calendar probe project', 'Create', [5, 30, 'PM']);
     await page.getByRole('link', { name: 'Calendar probe project', exact: true }).click();
     await page.waitForLoadState('networkidle');
-    await create('Create Task', 'Task Title', 'Calendar probe task', 'Create Task');
-    await create('Add Milestone', 'Milestone Title', 'Calendar probe milestone', 'Add Milestone');
+    await create('Create Task', 'Task Title', 'Calendar probe task', 'Create Task', [12, 5, 'AM']);
+    await create('Add Milestone', 'Milestone Title', 'Calendar probe milestone', 'Add Milestone', [12, 0, 'PM']);
 }
 
 async function run() {
@@ -285,8 +295,8 @@ async function run() {
             assert.doesNotMatch(await page.locator('body').innerText(), /tasks completed|milestones completed/);
         } else if (scenario === 'recover' || phone) {
             await verifyRecovery(page, phone);
-        } else if (scenario === 'calendar') {
-            await verifyCalendar(page);
+        } else if (scenario === 'calendar' || scenario === 'deadline-times') {
+            await verifyCalendar(page, scenario === 'deadline-times');
         } else if (scenario === 'cancel') {
             await verifyCancellation(page);
         } else {

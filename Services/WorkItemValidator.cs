@@ -7,7 +7,8 @@ public sealed record ValidatedWorkItemInput(
     string Title,
     WorkItemType Type,
     string? Description,
-    DateOnly? DueDate);
+    DateOnly? DueDate,
+    TimeOnly? DueTime);
 
 public sealed record WorkItemValidationResult(
     bool IsValid,
@@ -20,11 +21,11 @@ public static class WorkItemValidator
     public const int MaxDescriptionLength = 1000;
     private static readonly TimeZoneInfo ManilaTimeZone = ResolveManilaTimeZone();
 
-    public static DateOnly GetManilaToday(TimeProvider timeProvider)
-    {
-        var manilaNow = TimeZoneInfo.ConvertTime(timeProvider.GetUtcNow(), ManilaTimeZone);
-        return DateOnly.FromDateTime(manilaNow.DateTime);
-    }
+    public static DateTime GetManilaNow(TimeProvider timeProvider) =>
+        TimeZoneInfo.ConvertTime(timeProvider.GetUtcNow(), ManilaTimeZone).DateTime;
+
+    public static DateOnly GetManilaToday(TimeProvider timeProvider) =>
+        DateOnly.FromDateTime(GetManilaNow(timeProvider));
 
     public static bool IsDueDateAllowedForPicker(DateOnly candidate, DateOnly manilaToday, DateOnly? existingDueDate) =>
         candidate >= manilaToday || (existingDueDate.HasValue && candidate == existingDueDate.Value);
@@ -112,6 +113,15 @@ public static class WorkItemValidator
             }
         }
 
+        if (input.DueTime.HasValue && !input.DueDate.HasValue)
+        {
+            errors[nameof(WorkItem.DueTime)] = "Choose a date before setting a time.";
+        }
+        else if (input.DueTime is { } selectedTime && selectedTime.Ticks % TimeSpan.TicksPerMinute != 0)
+        {
+            errors[nameof(WorkItem.DueTime)] = "Choose hours and minutes only.";
+        }
+
         if (errors.Count > 0)
         {
             return new WorkItemValidationResult(false, null, errors);
@@ -119,7 +129,7 @@ public static class WorkItemValidator
 
         return new WorkItemValidationResult(
             true,
-            new ValidatedWorkItemInput(trimmedTitle, input.Type, normalizedDescription, input.DueDate),
+            new ValidatedWorkItemInput(trimmedTitle, input.Type, normalizedDescription, input.DueDate, input.DueTime),
             errors);
     }
 }

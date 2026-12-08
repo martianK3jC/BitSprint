@@ -44,6 +44,10 @@
                                Date="@_targetDateValue"
                                DateChanged="OnTargetDateChanged"
                                Disabled="_isSaving" />
+                @if (_targetDateValue.HasValue)
+                {
+                    <DeadlineTimeField @bind-Value="_targetTime" Disabled="_isSaving" />
+                }
             </MudStack>
         </MudForm>
     </DialogContent>
@@ -74,6 +78,7 @@
     private MudDatePicker? _targetDatePicker;
     private string _title = string.Empty;
     private DateTime? _targetDateValue;
+    private TimeOnly? _targetTime;
     private bool _isSaving;
     private string? _errorBanner;
     private Dictionary<string, string> _fieldErrors = new(StringComparer.Ordinal);
@@ -88,6 +93,7 @@
         {
             _title = ExistingMilestone.Title;
             _targetDateValue = ExistingMilestone.TargetDate.ToDateTime(TimeOnly.MinValue);
+            _targetTime = ExistingMilestone.TargetTime;
         }
     }
 
@@ -126,6 +132,10 @@
     private void OnTargetDateChanged(DateTime? value)
     {
         _targetDateValue = value;
+        if (!value.HasValue)
+        {
+            _targetTime = null;
+        }
         _fieldErrors.Remove(nameof(Milestone.TargetDate));
         _errorBanner = null;
     }
@@ -195,7 +205,7 @@
             return;
         }
 
-        var input = new MilestoneInput(_title, targetDate);
+        var input = new MilestoneInput(_title, targetDate, _targetTime);
 
         _isSaving = true;
         try

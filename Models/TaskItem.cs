@@ -9,6 +9,7 @@ public sealed class TaskItem
     public WorkTaskPriority Priority { get; set; } = WorkTaskPriority.Medium;
     public string? Description { get; set; }
     public DateOnly? DueDate { get; set; }
+    public TimeOnly? DueTime { get; set; }
     public DateTimeOffset? CompletedAtUtc { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; }

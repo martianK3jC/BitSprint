@@ -115,6 +115,9 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateOnly>("TargetDate")
                     .HasColumnType("date");
 
+                b.Property<TimeOnly?>("TargetTime")
+                    .HasColumnType("time without time zone");
+
                 b.Property<string>("Title")
                     .IsRequired()
                     .HasMaxLength(100)
@@ -156,6 +159,9 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateOnly?>("DueDate")
                     .HasColumnType("date");
 
+                b.Property<TimeOnly?>("DueTime")
+                    .HasColumnType("time without time zone");
+
                 b.Property<string>("Priority")
                     .IsRequired()
                     .HasMaxLength(32)
@@ -190,6 +196,8 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                     {
                         t.HasCheckConstraint("CK_TaskItems_Description_NotBlank", "\"Description\" IS NULL OR btrim(\"Description\") <> ''");
 
+                        t.HasCheckConstraint("CK_TaskItems_DueTime_RequiresDate", "\"DueTime\" IS NULL OR \"DueDate\" IS NOT NULL");
+
                         t.HasCheckConstraint("CK_TaskItems_Priority_Valid", "\"Priority\" IN ('Low', 'Medium', 'High')");
 
                         t.HasCheckConstraint("CK_TaskItems_Status_Valid", "\"Status\" IN ('ToDo', 'InProgress', 'Done')");
@@ -213,6 +221,9 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateOnly?>("DueDate")
                     .HasColumnType("date");
+
+                b.Property<TimeOnly?>("DueTime")
+                    .HasColumnType("time without time zone");
 
                 b.Property<string>("OwnerId")
                     .IsRequired()
@@ -239,6 +250,8 @@ partial class PostgresIdentityDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("WorkItems", "bitsprint", t =>
                     {
                         t.HasCheckConstraint("CK_WorkItems_Description_NotBlank", "\"Description\" IS NULL OR btrim(\"Description\") <> ''");
+
+                        t.HasCheckConstraint("CK_WorkItems_DueTime_RequiresDate", "\"DueTime\" IS NULL OR \"DueDate\" IS NOT NULL");
 
                         t.HasCheckConstraint("CK_WorkItems_Title_NotBlank", "btrim(\"Title\") <> ''");
 

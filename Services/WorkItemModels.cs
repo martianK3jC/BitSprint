@@ -6,7 +6,8 @@ public sealed record WorkItemInput(
     string? Title,
     WorkItemType Type,
     string? Description,
-    DateOnly? DueDate);
+    DateOnly? DueDate,
+    TimeOnly? DueTime = null);
 
 public sealed record WorkItemSummary(
     Guid Id,
@@ -17,7 +18,8 @@ public sealed record WorkItemSummary(
     DateTimeOffset CreatedAtUtc,
     DateTimeOffset UpdatedAtUtc,
     ProjectTaskProgress? TaskProgress = null,
-    MilestoneCounts? MilestoneCounts = null);
+    MilestoneCounts? MilestoneCounts = null,
+    TimeOnly? DueTime = null);
 
 public enum WorkItemOperationStatus
 {

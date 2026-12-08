@@ -71,6 +71,7 @@ public sealed class TaskItemService(
                 ? filtered
                     .OrderBy(t => t.DueDate is null ? 1 : 0)
                     .ThenBy(t => t.DueDate)
+                    .ThenBy(t => t.DueTime ?? TimeOnly.MaxValue)
                     .ThenByDescending(t => (int)t.Priority)
                     .ThenByDescending(t => t.CreatedAtUtc)
                     .ThenByDescending(t => t.Id)
@@ -78,9 +79,9 @@ public sealed class TaskItemService(
                     .OrderByDescending(t => t.CreatedAtUtc)
                     .ThenByDescending(t => t.Id);
 
-            var manilaToday = TaskItemValidator.GetManilaToday(timeProvider);
+            var manilaNow = WorkItemValidator.GetManilaNow(timeProvider);
             var summaries = ordered
-                .Select(t => ToSummary(t, manilaToday))
+                .Select(t => ToSummary(t, manilaNow))
                 .ToList();
 
             return TaskItemOperationResult<TaskBoardSnapshot>.Ok(
@@ -136,6 +137,7 @@ public sealed class TaskItemService(
                 Priority = normalized.Priority,
                 Description = normalized.Description,
                 DueDate = normalized.DueDate,
+                DueTime = normalized.DueTime,
                 CompletedAtUtc = normalized.Status == WorkTaskStatus.Done ? now : null,
                 CreatedAtUtc = now,
                 UpdatedAtUtc = now,
@@ -145,8 +147,8 @@ public sealed class TaskItemService(
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 
-            var manilaToday = TaskItemValidator.GetManilaToday(timeProvider);
-            return TaskItemOperationResult<TaskItemSummary>.Ok(ToSummary(entity, manilaToday));
+            var manilaNow = WorkItemValidator.GetManilaNow(timeProvider);
+            return TaskItemOperationResult<TaskItemSummary>.Ok(ToSummary(entity, manilaNow));
         }
         catch (DbUpdateConcurrencyException exception) when (exception.InnerException is not PostgresException)
         {
@@ -186,9 +188,10 @@ public sealed class TaskItemService(
                 entity.Priority = normalized.Priority;
                 entity.Description = normalized.Description;
                 entity.DueDate = normalized.DueDate;
+                entity.DueTime = normalized.DueTime;
                 SetStatus(entity, normalized.Status);
             },
-            entity => ToSummary(entity, TaskItemValidator.GetManilaToday(timeProvider)),
+            entity => ToSummary(entity, WorkItemValidator.GetManilaNow(timeProvider)),
             cancellationToken);
     }
 
@@ -216,7 +219,7 @@ public sealed class TaskItemService(
         return await ChangeTaskAsync(
             ownerId, workItemId, taskId,
             (_, entity) => SetStatus(entity, newStatus),
-            entity => ToSummary(entity, TaskItemValidator.GetManilaToday(timeProvider)),
+            entity => ToSummary(entity, WorkItemValidator.GetManilaNow(timeProvider)),
             cancellationToken);
     }
 
@@ -319,9 +322,9 @@ public sealed class TaskItemService(
         return errors;
     }
 
-    private static TaskItemSummary ToSummary(TaskItem entity, DateOnly manilaToday)
+    private static TaskItemSummary ToSummary(TaskItem entity, DateTime manilaNow)
     {
-        var (urgency, urgencyLabel) = TaskItemValidator.ComputeUrgency(entity.Status, entity.DueDate, manilaToday);
+        var (urgency, urgencyLabel) = TaskItemValidator.ComputeUrgency(entity.Status, entity.DueDate, entity.DueTime, manilaNow);
         return new TaskItemSummary(
             entity.Id,
             entity.WorkItemId,
@@ -334,6 +337,7 @@ public sealed class TaskItemService(
             urgencyLabel,
             entity.CompletedAtUtc,
             entity.CreatedAtUtc,
-            entity.UpdatedAtUtc);
+            entity.UpdatedAtUtc,
+            entity.DueTime);
     }
 }

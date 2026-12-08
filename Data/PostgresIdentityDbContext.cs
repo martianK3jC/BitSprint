@@ -37,6 +37,7 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
             {
                 table.HasCheckConstraint("CK_WorkItems_Title_NotBlank", "btrim(\"Title\") <> ''");
                 table.HasCheckConstraint("CK_WorkItems_Description_NotBlank", "\"Description\" IS NULL OR btrim(\"Description\") <> ''");
+                table.HasCheckConstraint("CK_WorkItems_DueTime_RequiresDate", "\"DueTime\" IS NULL OR \"DueDate\" IS NOT NULL");
                 table.HasCheckConstraint("CK_WorkItems_Type_Valid", "\"Type\" IN ('Project', 'Assignment')");
             });
 
@@ -60,6 +61,9 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
             entity.Property(item => item.DueDate)
                 .HasColumnType("date");
 
+            entity.Property(item => item.DueTime)
+                .HasColumnType("time without time zone");
+
             entity.Property(item => item.CreatedAtUtc)
                 .IsRequired();
 
@@ -82,6 +86,7 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
             {
                 table.HasCheckConstraint("CK_TaskItems_Title_NotBlank", "btrim(\"Title\") <> ''");
                 table.HasCheckConstraint("CK_TaskItems_Description_NotBlank", "\"Description\" IS NULL OR btrim(\"Description\") <> ''");
+                table.HasCheckConstraint("CK_TaskItems_DueTime_RequiresDate", "\"DueTime\" IS NULL OR \"DueDate\" IS NOT NULL");
                 table.HasCheckConstraint("CK_TaskItems_Status_Valid", "\"Status\" IN ('ToDo', 'InProgress', 'Done')");
                 table.HasCheckConstraint("CK_TaskItems_Priority_Valid", "\"Priority\" IN ('Low', 'Medium', 'High')");
             });
@@ -111,6 +116,9 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
 
             entity.Property(item => item.DueDate)
                 .HasColumnType("date");
+
+            entity.Property(item => item.DueTime)
+                .HasColumnType("time without time zone");
 
             entity.Property(item => item.CompletedAtUtc)
                 .IsConcurrencyToken();
@@ -156,6 +164,9 @@ public class PostgresIdentityDbContext(DbContextOptions<PostgresIdentityDbContex
             entity.Property(item => item.TargetDate)
                 .HasColumnType("date")
                 .IsRequired();
+
+            entity.Property(item => item.TargetTime)
+                .HasColumnType("time without time zone");
 
             entity.Property(item => item.IsCompleted)
                 .IsConcurrencyToken()

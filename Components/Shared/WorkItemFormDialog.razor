@@ -64,6 +64,10 @@
                                Date="@_dueDateValue"
                                DateChanged="OnDueDateChanged"
                                Disabled="_isSaving" />
+                @if (_dueDateValue.HasValue)
+                {
+                    <DeadlineTimeField @bind-Value="_dueTime" Disabled="_isSaving" />
+                }
             </MudStack>
         </MudForm>
     </DialogContent>
@@ -93,6 +97,7 @@
     private WorkItemType _type = WorkItemType.Project;
     private string? _description;
     private DateTime? _dueDateValue;
+    private TimeOnly? _dueTime;
     private bool _isSaving;
     private string? _errorBanner;
     private Dictionary<string, string> _fieldErrors = new(StringComparer.Ordinal);
@@ -109,6 +114,7 @@
             _type = ExistingItem.Type;
             _description = ExistingItem.Description;
             _dueDateValue = ExistingItem.DueDate?.ToDateTime(TimeOnly.MinValue);
+            _dueTime = ExistingItem.DueTime;
         }
     }
 
@@ -148,6 +154,10 @@
     private void OnDueDateChanged(DateTime? value)
     {
         _dueDateValue = value;
+        if (!value.HasValue)
+        {
+            _dueTime = null;
+        }
         _errorBanner = null;
     }
 
@@ -230,7 +240,7 @@
             return;
         }
 
-        var input = new WorkItemInput(_title, _type, _description, dueDate);
+        var input = new WorkItemInput(_title, _type, _description, dueDate, _dueTime);
 
         _isSaving = true;
         try

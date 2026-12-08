@@ -53,7 +53,8 @@ public sealed class WorkItemService(
                     item.Description,
                     item.DueDate,
                     item.CreatedAtUtc,
-                    item.UpdatedAtUtc))
+                    item.UpdatedAtUtc,
+                    null, null, item.DueTime))
                 .ToListAsync(cancellationToken);
 
             var projectIds = items
@@ -139,7 +140,8 @@ public sealed class WorkItemService(
                     w.Description,
                     w.DueDate,
                     w.CreatedAtUtc,
-                    w.UpdatedAtUtc))
+                    w.UpdatedAtUtc,
+                    null, null, w.DueTime))
                 .FirstOrDefaultAsync(cancellationToken);
 
             return item is null
@@ -179,6 +181,7 @@ public sealed class WorkItemService(
             Type = normalized.Type,
             Description = normalized.Description,
             DueDate = normalized.DueDate,
+            DueTime = normalized.DueTime,
             CreatedAtUtc = now,
             UpdatedAtUtc = now,
         };
@@ -248,6 +251,7 @@ public sealed class WorkItemService(
             entity.Type = normalized.Type;
             entity.Description = normalized.Description;
             entity.DueDate = normalized.DueDate;
+            entity.DueTime = normalized.DueTime;
             entity.UpdatedAtUtc = timeProvider.GetUtcNow();
 
             await db.SaveChangesAsync(cancellationToken);
@@ -309,5 +313,6 @@ public sealed class WorkItemService(
             entity.Description,
             entity.DueDate,
             entity.CreatedAtUtc,
-            entity.UpdatedAtUtc);
+            entity.UpdatedAtUtc,
+            DueTime: entity.DueTime);
 }

@@ -40,6 +40,24 @@ public sealed class DashboardBrowserOfflineTests
     }
 
     [OfflineBrowserFact]
+    public async Task DeadlineTimesRoundTripThroughChromium()
+    {
+        await using var store = await Store.CreateAsync(OwnerA, OwnerB, EmptyOwner);
+        await SeedAsync(store);
+        await RunBrowserAsync(store, "deadline-times");
+        await using var db = store.CreateDbContext();
+        var project = await db.WorkItems.SingleAsync(x => x.Title == "Calendar probe project");
+        var task = await db.TaskItems.SingleAsync(x => x.Title == "Calendar probe task");
+        var milestone = await db.Milestones.SingleAsync(x => x.Title == "Calendar probe milestone");
+        Assert.Equal(Today, project.DueDate);
+        Assert.Equal(new TimeOnly(17, 30), project.DueTime);
+        Assert.Equal(Today, task.DueDate);
+        Assert.Equal(new TimeOnly(0, 5), task.DueTime);
+        Assert.Equal(Today, milestone.TargetDate);
+        Assert.Equal(new TimeOnly(12, 0), milestone.TargetTime);
+    }
+
+    [OfflineBrowserFact]
     public async Task DashboardReflectsSavedChanges()
     {
         await using var store = await Store.CreateAsync(OwnerA, OwnerB, EmptyOwner);

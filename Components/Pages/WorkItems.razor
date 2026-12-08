@@ -135,7 +135,7 @@
                                 @if (item.DueDate.HasValue)
                                 {
                                     <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                        Due @item.DueDate.Value.ToString("yyyy-MM-dd")
+                                        Due @DeadlineTime.Format(item.DueDate.Value, item.DueTime)
                                     </MudText>
                                 }
 

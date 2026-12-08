@@ -9,7 +9,8 @@ public enum MilestoneState
 
 public sealed record MilestoneInput(
     string? Title,
-    DateOnly? TargetDate);
+    DateOnly? TargetDate,
+    TimeOnly? TargetTime = null);
 
 public sealed record MilestoneSummary(
     Guid Id,
@@ -20,7 +21,8 @@ public sealed record MilestoneSummary(
     DateTimeOffset? CompletedAtUtc,
     DateTimeOffset CreatedAtUtc,
     MilestoneState State,
-    string StateLabel);
+    string StateLabel,
+    TimeOnly? TargetTime = null);
 
 public sealed record MilestoneCounts(
     int TotalCount,

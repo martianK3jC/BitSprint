@@ -33,7 +33,7 @@ public sealed class DashboardService(
 
     private async Task<DashboardSummary> LoadSummaryAsync(string ownerId, CancellationToken cancellationToken)
     {
-        var today = TaskItemValidator.GetManilaToday(timeProvider);
+        var manilaNow = WorkItemValidator.GetManilaNow(timeProvider);
         await using var db = await dbContextFactory.CreateDbContextAsync(cancellationToken);
         var workItems = await db.WorkItems
             .AsNoTracking()
@@ -66,6 +66,7 @@ public sealed class DashboardService(
                 ProjectId = task.WorkItemId,
                 ProjectTitle = task.WorkItem.Title,
                 DueDate = task.DueDate!.Value,
+                task.DueTime,
                 task.Status,
                 task.Priority,
                 task.CreatedAtUtc,
@@ -79,12 +80,13 @@ public sealed class DashboardService(
         var overdue = new List<DashboardDeadline>();
         var dueTodayAndLater = new List<DashboardDeadline>();
         foreach (var task in deadlines.OrderBy(task => task.DueDate)
+            .ThenBy(task => task.DueTime ?? TimeOnly.MaxValue)
             .ThenByDescending(task => (int)task.Priority)
             .ThenByDescending(task => task.CreatedAtUtc)
             .ThenByDescending(task => task.Id))
         {
-            var (urgency, label) = TaskItemValidator.ComputeUrgency(task.Status, task.DueDate, today);
-            var row = new DashboardDeadline(task.Id, task.TaskTitle, task.ProjectId, task.ProjectTitle, task.DueDate, label);
+            var (urgency, label) = TaskItemValidator.ComputeUrgency(task.Status, task.DueDate, task.DueTime, manilaNow);
+            var row = new DashboardDeadline(task.Id, task.TaskTitle, task.ProjectId, task.ProjectTitle, task.DueDate, label, task.DueTime);
             var section = urgency == TaskUrgency.Overdue ? overdue : dueTodayAndLater;
             section.Add(row);
         }

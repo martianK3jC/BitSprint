@@ -1,0 +1,61 @@
+@using System.Globalization
+
+<fieldset class="deadline-time-field" disabled="@Disabled">
+    <legend>Deadline time (optional)</legend>
+    <label class="deadline-time-toggle">
+        <input type="checkbox" checked="@Value.HasValue" @onchange="ToggleAsync" />
+        Set a deadline time
+    </label>
+    @if (Value is { } selected)
+    {
+        <div class="deadline-time-controls">
+            <label>Hour
+                <select aria-label="Hour" value="@(selected.Hour % 12 == 0 ? 12 : selected.Hour % 12)" @onchange="ChangeHourAsync">
+                    @for (var hour = 1; hour <= 12; hour++)
+                    {
+                        <option value="@hour">@hour</option>
+                    }
+                </select>
+            </label>
+            <label>Minute
+                <select aria-label="Minute" value="@selected.Minute" @onchange="ChangeMinuteAsync">
+                    @for (var minute = 0; minute < 60; minute++)
+                    {
+                        <option value="@minute">@minute.ToString("00", CultureInfo.InvariantCulture)</option>
+                    }
+                </select>
+            </label>
+            <label>AM/PM
+                <select aria-label="AM/PM" value="@(selected.Hour < 12 ? "AM" : "PM")" @onchange="ChangePeriodAsync">
+                    <option value="AM">AM</option>
+                    <option value="PM">PM</option>
+                </select>
+            </label>
+        </div>
+        <small>Philippine time (Asia/Manila)</small>
+    }
+</fieldset>
+
+@code {
+    [Parameter] public TimeOnly? Value { get; set; }
+    [Parameter] public EventCallback<TimeOnly?> ValueChanged { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+
+    private Task ToggleAsync(ChangeEventArgs args) =>
+        ValueChanged.InvokeAsync(args.Value is true ? Value ?? new TimeOnly(12, 0) : (TimeOnly?)null);
+
+    private Task ChangeHourAsync(ChangeEventArgs args) =>
+        Value is { } selected && int.TryParse(args.Value?.ToString(), out var hour) && hour is >= 1 and <= 12
+            ? ValueChanged.InvokeAsync(new TimeOnly(hour % 12 + (selected.Hour >= 12 ? 12 : 0), selected.Minute))
+            : Task.CompletedTask;
+
+    private Task ChangeMinuteAsync(ChangeEventArgs args) =>
+        Value is { } selected && int.TryParse(args.Value?.ToString(), out var minute) && minute is >= 0 and <= 59
+            ? ValueChanged.InvokeAsync(new TimeOnly(selected.Hour, minute))
+            : Task.CompletedTask;
+
+    private Task ChangePeriodAsync(ChangeEventArgs args) =>
+        Value is { } selected && args.Value is string period && period is "AM" or "PM"
+            ? ValueChanged.InvokeAsync(new TimeOnly(selected.Hour % 12 + (period == "PM" ? 12 : 0), selected.Minute))
+            : Task.CompletedTask;
+}

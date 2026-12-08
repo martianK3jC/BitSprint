@@ -94,7 +94,7 @@
                                         }
                                     </MudStack>
                                     <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                        Target @milestone.TargetDate.ToString("yyyy-MM-dd")
+                                        Target @DeadlineTime.Format(milestone.TargetDate, milestone.TargetTime)
                                     </MudText>
                                 </MudStack>
                             </MudStack>
