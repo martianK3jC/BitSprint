@@ -28,6 +28,46 @@ proxy.on('connect', (request, socket, head) => {
     socket.on('close', () => upstream.destroy());
 });
 
+// Inspect the actual public username/password mode, not the development fixture.
+async function inspectPublicAuth(page, name) {
+    const account = name === 'account';
+    await page.goto(`${origin}/Account/${account ? 'Manage' : name === 'login' ? 'Login' : 'Register'}`);
+    if (account) {
+        await page.getByRole('heading', { name: 'Profile', exact: true }).waitFor();
+        const nav = page.locator('.account-settings-nav');
+        for (const route of ['Email', 'TwoFactorAuthentication', 'Passkeys', 'ExternalLogins']) {
+            assert.equal(await nav.locator(`a[href$="/Manage/${route}"]`).count(), 0);
+        }
+        assert.equal(await nav.locator('a[href$="/Manage/ChangePassword"]').count(), 1);
+    } else {
+        await page.getByLabel('Username', { exact: true }).waitFor();
+        assert.equal(await page.locator('[name="Input.Email"]').count(), 0);
+        assert.equal(await page.getByRole('link', { name: 'Resend email confirmation', exact: true }).count(), 0);
+        if (name === 'login') {
+            assert.equal(await page.getByRole('button', { name: 'Log in with a passkey', exact: true }).count(), 0);
+            assert.equal(await page.getByRole('link', { name: 'Forgot your password?', exact: true }).count(), 0);
+        }
+    }
+    const directory = process.env.BITSPRINT_UI_SCREENSHOT_DIR;
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    if (directory) await fs.mkdir(directory, { recursive: true });
+    for (const width of [320, 390, 768, 1280]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate(async () => {
+            await document.fonts.ready;
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        });
+        await page.waitForTimeout(350);
+        const fits = await page.evaluate(() => Math.max(document.body.scrollWidth,
+            document.documentElement.scrollWidth) <= document.documentElement.clientWidth + 1);
+        assert.ok(fits, `Public ${name} overflows at ${width}px`);
+        if (directory) await page.screenshot({ path: path.join(directory, `public-${name}-${width}.png`),
+            fullPage: true, animations: 'disabled' });
+    }
+    console.log(`Public username/password ${name}: no unused authentication controls; all four widths fit.`);
+}
+
 async function register(page, username) {
     await page.goto(origin);
     await page.getByRole('link', { name: 'Create Account', exact: true }).click();
@@ -133,6 +173,8 @@ async function run() {
         const b = await browser.newPage({ ignoreHTTPSErrors: true });
         for (const page of [a, b]) page.setDefaultTimeout(12000);
         if (phase === 'registration-only') {
+            await inspectPublicAuth(a, 'login');
+            await inspectPublicAuth(a, 'register');
             await register(a, 'BrowserStudentA');
             await register(b, 'BrowserStudentB');
             for (const page of [a, b]) {
@@ -154,6 +196,7 @@ async function run() {
                 }
                 await circuit;
             }
+            await inspectPublicAuth(a, 'account');
             console.log('Chromium: both registrations reached Dashboard with authenticated cookies without separate login.');
             return;
         }

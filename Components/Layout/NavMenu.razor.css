@@ -121,7 +121,7 @@ nav-menu {
     display: block;
 }
 
-@media (min-width: 641px) {
+@media (min-width: 960px) {
     .navbar-toggler {
         display: none;
     }

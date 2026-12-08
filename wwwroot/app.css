@@ -98,3 +98,29 @@ h1:focus {
     min-width: 0;
 }
 .workspace-content { flex: 1; }
+
+/* Let content wrap instead of widening narrow screens or cards. */
+.workspace-content .mud-grid-item,
+.workspace-content .mud-card,
+.workspace-content .mud-card-content,
+.workspace-content .mud-paper,
+.workspace-content .mud-stack { min-width: 0; }
+.workspace-content .mud-typography { overflow-wrap: anywhere; }
+.work-item-heading { flex: 1 1 15rem; min-width: 0; }
+.work-item-title { min-width: 0; overflow-wrap: anywhere; }
+.work-item-card-heading .work-item-title { flex: 1 1 0; }
+.work-item-card-heading .mud-chip { flex: 0 0 auto; }
+.work-item-actions { flex-wrap: wrap; }
+.mud-dialog .mud-dialog-content { min-width: 0; }
+.mud-dialog .mud-dialog-actions { flex-wrap: wrap; }
+@media (max-width: 599.98px) {
+    .workspace-appbar .mud-toolbar { padding-inline: 8px; }
+    .workspace-appbar .mud-button-root { min-width: 0; padding-inline: 6px; }
+    .workspace-appbar .mud-button-root.ml-2 { margin-left: 4px !important; }
+    .workspace-content { padding-inline: 12px !important; }
+    .workspace-content .mud-typography-h3 { font-size: 1.85rem; }
+    .workspace-content .mud-typography-h4 { font-size: 1.5rem; }
+    .workspace-content .pa-5, .workspace-content .pa-6, .workspace-content .pa-8 { padding: 12px !important; }
+    .mud-dialog .mud-dialog-content { padding-inline: 12px; }
+    .mud-dialog .mud-dialog-title { padding-inline: 12px; }
+}

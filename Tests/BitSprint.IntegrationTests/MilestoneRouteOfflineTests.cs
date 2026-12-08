@@ -108,7 +108,7 @@ public sealed class MilestoneRouteOfflineTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("Standalone Essay", html, StringComparison.Ordinal);
-        Assert.Contains("without nested tasks or milestones", html, StringComparison.Ordinal);
+        Assert.Contains("do not have tasks or milestones", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Add Milestone", html, StringComparison.Ordinal);
         Assert.DoesNotContain("milestone-counts", html, StringComparison.Ordinal);
         Assert.DoesNotContain("milestone-row", html, StringComparison.Ordinal);

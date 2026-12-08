@@ -53,6 +53,29 @@ a, .btn-link {
 }
 .account-shell .form-control:focus { border-color: #1e3a8a; box-shadow: 0 0 0 .2rem rgba(30,58,138,.15); }
 .account-shell a:not(.account-brand):not(.active):not(.btn) { color: #1e3a8a; }
-@media (min-width: 641px) {
+@media (min-width: 960px) {
     .account-shell .sidebar { flex: 0 0 250px; height: calc(100vh - 3.5rem); }
+}
+
+/* Static account pages: match the workspace without changing the Identity render mode. */
+.account-shell .account-settings-nav .nav-link { white-space: normal; overflow-wrap: anywhere; }
+.account-shell .account-settings-panel .row > [class*="col-"] { min-width: 0; }
+.account-shell .auth-form-heading { max-width: 30rem; margin: 0 auto 1rem; }
+.account-shell .auth-form-row { max-width: 30rem; margin-inline: auto; }
+.account-shell .auth-form-card {
+    min-width: 0;
+    background: white;
+    border: 1px solid #dce5ef;
+    border-radius: .5rem;
+    padding: clamp(1rem, 3vw, 1.5rem);
+}
+.account-shell .auth-form-card .form-floating > label { max-width: 100%; }
+@media (max-width: 1199.98px) {
+    .account-shell .account-settings-nav .nav { flex-direction: row !important; gap: .25rem; }
+    .account-shell .account-settings-nav .nav-item { flex: 1 1 9rem; min-width: 0; }
+}
+@media (max-width: 959.98px) {
+    .account-shell .page { flex-direction: column; }
+    .account-shell .sidebar { width: 100%; }
+    .account-shell .content { padding-inline: 1rem !important; }
 }

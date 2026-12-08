@@ -282,6 +282,66 @@ async function verifyCalendar(page, timed = false) {
     await create('Add Milestone', 'Milestone Title', 'Calendar probe milestone', 'Add Milestone', [12, 0, 'PM']);
 }
 
+// Use the same isolated fixture for a responsive layout smoke test and optional screenshots.
+async function verifyResponsive(page) {
+    const widths = [320, 390, 768, 1280];
+    const screenshotDir = process.env.BITSPRINT_UI_SCREENSHOT_DIR;
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    if (screenshotDir) await fs.mkdir(screenshotDir, { recursive: true });
+
+    async function inspect(name, locator) {
+        await locator.waitFor();
+        for (const width of widths) {
+            await page.setViewportSize({ width, height: 900 });
+            await page.evaluate(async () => {
+                await document.fonts.ready;
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            });
+            // Allow the responsive drawer's CSS transition to settle.
+            await page.waitForTimeout(350);
+            const dimensions = await page.evaluate(() => ({
+                viewport: document.documentElement.clientWidth,
+                root: document.documentElement.scrollWidth,
+                body: document.body.scrollWidth,
+            }));
+            assert.ok(Math.max(dimensions.root, dimensions.body) <= dimensions.viewport + 1,
+                `${name} at ${width}px has horizontal overflow: ${JSON.stringify(dimensions)}`);
+            if (name === 'account') {
+                assert.equal(await page.locator('.navbar-toggler').isVisible(), width < 960,
+                    `Account menu breakpoint at ${width}px`);
+            }
+            if (name === 'work-items') {
+                const title = page.getByRole('link', { name: 'A'.repeat(96), exact: true });
+                const fits = await title.evaluate(el => {
+                    const parent = el.closest('.work-item-card-heading');
+                    const chip = parent.querySelector('.mud-chip');
+                    return el.scrollWidth <= el.clientWidth + 1 &&
+                        el.getBoundingClientRect().right <= chip.getBoundingClientRect().left + 1;
+                });
+                assert.ok(fits, `Long title overlaps its type chip at ${width}px`);
+            }
+            if (screenshotDir) await page.screenshot({ path: path.join(screenshotDir, `${name}-${width}.png`), fullPage: true, animations: 'disabled' });
+            console.error(`Responsive check: ${name} at ${width}px PASS`);
+        }
+    }
+
+    await page.goto(new URL('/Account/Login', origin).href);
+    await inspect('login', page.locator('.auth-form-card'));
+    await page.goto(new URL('/Account/Register', origin).href);
+    await inspect('register', page.locator('.auth-form-card'));
+    await login(page, 'dashboard-owner-a', '/app');
+    await inspect('dashboard', text(page, '1 of 4 tasks completed'));
+    await page.goto(new URL('/app/work-items', origin).href);
+    const longTitle = page.getByRole('link', { name: 'A'.repeat(96), exact: true });
+    await inspect('work-items', longTitle);
+    const detailUrl = await longTitle.getAttribute('href');
+    await page.goto(new URL(detailUrl, origin).href);
+    await inspect('project', page.getByRole('heading', { name: 'A'.repeat(96), exact: true }));
+    await page.goto(new URL('/Account/Manage', origin).href);
+    await inspect('account', page.getByRole('heading', { name: 'Profile', exact: true }));
+}
+
 async function run() {
     const browser = await chromium.launch();
     try {
@@ -295,6 +355,8 @@ async function run() {
             assert.doesNotMatch(await page.locator('body').innerText(), /tasks completed|milestones completed/);
         } else if (scenario === 'recover' || phone) {
             await verifyRecovery(page, phone);
+        } else if (scenario === 'responsive') {
+            await verifyResponsive(page);
         } else if (scenario === 'calendar' || scenario === 'deadline-times') {
             await verifyCalendar(page, scenario === 'deadline-times');
         } else if (scenario === 'cancel') {

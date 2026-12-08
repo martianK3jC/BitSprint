@@ -18,9 +18,9 @@
 
 <PageTitle>Log in</PageTitle>
 
-<h1>Log in</h1>
-<div class="row">
-    <div class="col-lg-6">
+<h1 class="auth-form-heading">Log in</h1>
+<div class="auth-form-row">
+    <div class="auth-form-card">
         <section>
             <StatusMessage Message="@errorMessage" />
             <EditForm EditContext="editContext" method="post" OnSubmit="LoginUser" FormName="login">
@@ -29,8 +29,7 @@
                     <input type="hidden" name="@token.FormFieldName" value="@token.RequestToken" />
                 }
                 <DataAnnotationsValidator />
-                <h2>Use a local account to log in.</h2>
-                <hr />
+                <p class="text-muted">@(Input.UsernamePasswordOnly ? "Enter your username and password to continue." : "Enter your email and password to continue.")</p>
                 <div role="alert" aria-atomic="true">
                     <ValidationSummary class="text-danger" />
                 </div>
@@ -88,7 +87,7 @@
                     @if (AccountPolicy.CanRegister(HttpContext))
                     {
                         <p>
-                            <a href="@(NavigationManager.GetUriWithQueryParameters("Account/Register", new Dictionary<string, object?> { ["ReturnUrl"] = ReturnUrl }))">Register as a new user</a>
+                            <a href="@(NavigationManager.GetUriWithQueryParameters("Account/Register", new Dictionary<string, object?> { ["ReturnUrl"] = ReturnUrl }))">Create an account</a>
                         </p>
                     }
                     @if (!Input.UsernamePasswordOnly)

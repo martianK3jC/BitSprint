@@ -120,8 +120,8 @@
                     <MudCard Outlined="true" Elevation="0" Class="h-100 d-flex flex-column">
                         <MudCardContent Class="flex-grow-1">
                             <MudStack Spacing="2">
-                                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Start" Spacing="2">
-                                    <MudLink Href="@($"/app/work-items/{item.Id}")" Typo="Typo.h6" Underline="Underline.Hover">
+                                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Start" Spacing="2" Class="work-item-card-heading">
+                                    <MudLink Href="@($"/app/work-items/{item.Id}")" Typo="Typo.h6" Underline="Underline.Hover" Class="work-item-title">
                                         @item.Title
                                     </MudLink>
                                     <MudChip T="string"
@@ -172,7 +172,7 @@
                                 }
                             </MudStack>
                         </MudCardContent>
-                        <MudCardActions Class="px-4 pb-3 pt-0">
+                        <MudCardActions Class="px-4 pb-3 pt-0 work-item-actions">
                             <MudButton Href="@($"/app/work-items/{item.Id}")" Variant="Variant.Text" Color="Color.Primary" Size="Size.Small">
                                 Open
                             </MudButton>

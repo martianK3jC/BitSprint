@@ -1701,7 +1701,7 @@ public sealed class AccountRequestOfflineTests
 
         var html = await client.GetStringAsync("/Account/Register");
 
-        Assert.Contains("<h1>Register</h1>", html);
+        Assert.Matches(@"<h1\b[^>]*>Register</h1>", html);
         Assert.DoesNotContain("Create a new account.", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Account/ResendEmailConfirmation", html, StringComparison.Ordinal);
         Assert.Contains("data-password-checklist", html);

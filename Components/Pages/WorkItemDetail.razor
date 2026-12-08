@@ -43,9 +43,9 @@
         <MudPaper Elevation="0" Outlined="true" Class="pa-6">
             <MudStack Spacing="3">
                 <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Start" Class="flex-wrap gap-3">
-                    <MudStack Spacing="1">
+                    <MudStack Spacing="1" Class="work-item-heading">
                         <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
-                            <MudText Typo="Typo.h4" HtmlTag="h1">@_item.Title</MudText>
+                            <MudText Typo="Typo.h4" HtmlTag="h1" Class="work-item-title">@_item.Title</MudText>
                             <MudChip T="string"
                                      Size="Size.Small"
                                      Color="@(_item.Type == WorkItemType.Project ? Color.Primary : Color.Secondary)"
@@ -58,7 +58,7 @@
                         </MudText>
                     </MudStack>
 
-                    <MudStack Row="true" Spacing="2">
+                    <MudStack Row="true" Spacing="2" Class="flex-wrap">
                         <MudButton Variant="Variant.Outlined"
                                    Color="Color.Primary"
                                    StartIcon="@Icons.Material.Filled.Edit"
@@ -99,9 +99,9 @@
         else
         {
             <MudPaper Elevation="0" Outlined="true" Class="pa-5">
-                <MudText Typo="Typo.subtitle1" GutterBottom="true">Standalone Deliverable</MudText>
+                <MudText Typo="Typo.subtitle1" GutterBottom="true">About this assignment</MudText>
                 <MudText Typo="Typo.body2" Color="Color.Secondary">
-                    Assignments are standalone deliverables without nested tasks or milestones. Track progress directly from this assignment's details and due date.
+                    Assignments have their own due dates and do not have tasks or milestones. Use the details above to keep track of your assignment.
                 </MudText>
             </MudPaper>
         }

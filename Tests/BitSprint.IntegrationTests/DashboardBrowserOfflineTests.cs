@@ -58,6 +58,14 @@ public sealed class DashboardBrowserOfflineTests
     }
 
     [OfflineBrowserFact]
+    public async Task ResponsiveScreensFitNarrowViewports()
+    {
+        await using var store = await Store.CreateAsync(OwnerA, OwnerB, EmptyOwner);
+        await SeedAsync(store);
+        await RunBrowserAsync(store, "responsive");
+    }
+
+    [OfflineBrowserFact]
     public async Task DashboardReflectsSavedChanges()
     {
         await using var store = await Store.CreateAsync(OwnerA, OwnerB, EmptyOwner);

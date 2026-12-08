@@ -74,8 +74,8 @@
                            Value="_sortByDueDate"
                            ValueChanged="OnSortChanged"
                            Disabled="_isLoading">
-                    <MudSelectItem T="bool" Value="false">Newest Created</MudSelectItem>
-                    <MudSelectItem T="bool" Value="true">Due Date (Earliest First)</MudSelectItem>
+                    <MudSelectItem T="bool" Value="false">Newest first</MudSelectItem>
+                    <MudSelectItem T="bool" Value="true">Earliest deadline</MudSelectItem>
                 </MudSelect>
             </MudItem>
         </MudGrid>
@@ -103,7 +103,7 @@
             @if (_progress.TotalCount == 0)
             {
                 <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
-                    No tasks yet — click Create Task to break this Project down.
+                    No tasks yet. Select Create Task to add your first task.
                 </MudAlert>
             }
             else if (_tasks.Count == 0 && HasActiveFilters)
@@ -183,7 +183,7 @@
 
                                                     <MudSelect T="WorkTaskStatus"
                                                                @key="_statusSelectKeys.GetValueOrDefault(task.Id)"
-                                                               Label="Move Status"
+                                                               Label="Status"
                                                                Variant="Variant.Outlined"
                                                                Dense="true"
                                                                Value="@task.Status"

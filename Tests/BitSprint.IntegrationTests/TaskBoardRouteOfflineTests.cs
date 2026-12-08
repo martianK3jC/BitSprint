@@ -176,7 +176,7 @@ public sealed class TaskBoardRouteOfflineTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("Database Quiz 3", html, StringComparison.Ordinal);
-        Assert.Contains("standalone deliverable", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("About this assignment", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Create Task", html, StringComparison.Ordinal);
         Assert.DoesNotContain("data-task-board", html, StringComparison.Ordinal);
 
