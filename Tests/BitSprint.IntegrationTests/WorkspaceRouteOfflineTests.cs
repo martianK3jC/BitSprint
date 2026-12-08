@@ -96,6 +96,9 @@ public sealed class WorkspaceRouteOfflineTests
         Assert.Contains("/Account/Login", html, StringComparison.Ordinal);
         Assert.Contains("/Account/Register", html, StringComparison.Ordinal);
         Assert.DoesNotContain("Hello, world!", html, StringComparison.Ordinal);
+        Assert.Contains("class=\"site-footer\"", html);
+        Assert.Contains("href=\"/privacy\"", html);
+        Assert.Contains("href=\"/terms\"", html);
     }
 
     [Fact]
@@ -113,10 +116,12 @@ public sealed class WorkspaceRouteOfflineTests
         Assert.DoesNotMatch(@"<link[^>]+href=""[^""]*MudBlazor\.min(\.[A-Za-z0-9_-]+)?\.css""", html);
         Assert.DoesNotContain("href=\"counter\"", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("href=\"weather\"", html, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("href=\"app/work-items\"", html, StringComparison.OrdinalIgnoreCase);
-        Assert.Matches(@"<a(?=[^>]*\bclass=""navbar-brand"")(?=[^>]*\bhref(?:="""")?)(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
-        Assert.Matches(@"<a(?=[^>]*\bclass=""nav-link"")(?=[^>]*\bhref(?:="""")?)(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
-        Assert.Matches(@"<a(?=[^>]*\bhref=""app/work-items"")(?=[^>]*\bdata-enhance-nav=""false"")[^>]*>", html);
+        Assert.DoesNotContain("href=\"app/work-items\"", html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("class=\"account-brand\" href=\"/\"", html);
+        Assert.DoesNotMatch(@"<a[^>]*>\s*(?:<span[^>]*></span>\s*)?Home\s*</a>", html);
+        Assert.Contains("class=\"site-footer\"", html);
+        Assert.Contains("href=\"/privacy\"", html);
+        Assert.Contains("href=\"/terms\"", html);
         Assert.DoesNotContain("Auth Required", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("href=\"auth\"", html, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("learn.microsoft.com/aspnet/core/", html, StringComparison.OrdinalIgnoreCase);
@@ -157,6 +162,14 @@ public sealed class WorkspaceRouteOfflineTests
         Assert.Matches(@"<h1[^>]*>Dashboard</h1>", dashboardHtml);
         Assert.Contains("Toggle navigation menu", dashboardHtml);
         Assert.Contains("Work Items", dashboardHtml);
+        Assert.Contains("shell-username", dashboardHtml);
+        Assert.Contains("student_a", dashboardHtml);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(dashboardHtml, "href=\"/Account/Manage\""));
+        Assert.DoesNotContain("Account (student_a)", dashboardHtml);
+        Assert.DoesNotMatch(@"<a[^>]*>\s*Home\s*</a>", dashboardHtml);
+        Assert.Contains("class=\"site-footer\"", dashboardHtml);
+        Assert.Contains("href=\"/privacy\"", dashboardHtml);
+        Assert.Contains("href=\"/terms\"", dashboardHtml);
 
         // /auth preserves Feature 001 route and inherits MudBlazor shell
         using var authPage = await clientA.GetAsync("/auth");

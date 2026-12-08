@@ -139,8 +139,20 @@ async function run() {
                 const identity = (await page.context().cookies(origin))
                     .find(cookie => cookie.name === '.AspNetCore.Identity.Application');
                 assert.ok(identity?.secure && identity.httpOnly);
+                const circuit = page.waitForEvent('websocket', socket => new URL(socket.url()).pathname === '/_blazor');
                 await page.reload();
                 await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor();
+                const script = await page.locator('script[src*="_framework/blazor.web"]').getAttribute('src');
+                const css = await page.locator('link[href*="MudBlazor.min"][rel="stylesheet"]').getAttribute('href');
+                for (const [path, contentType] of [[script, /javascript/i], [css, /text\/css/i]]) {
+                    const asset = new URL(path, page.url());
+                    assert.equal(asset.origin, origin);
+                    const result = await page.request.get(asset.href);
+                    assert.equal(result.status(), 200, `Asset ${asset.pathname} must load`);
+                    assert.match(result.headers()['content-type'], contentType);
+                    assert.ok((await result.body()).length > 0);
+                }
+                await circuit;
             }
             console.log('Chromium: both registrations reached Dashboard with authenticated cookies without separate login.');
             return;

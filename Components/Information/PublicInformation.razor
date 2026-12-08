@@ -34,6 +34,8 @@
         p:last-child { margin-bottom: 0; }
         .launch-notice { background: #eff6ff; border-inline-start: .25rem solid #1e3a8a; padding: .75rem 1rem; }
         a { color: #1e3a8a; text-underline-offset: .2em; }
+        .site-footer { border-top: 1px solid #dbe3ef; padding: 1rem; text-align: center; }
+        .site-footer nav { justify-content: center; }
         a:focus-visible { outline: 2px solid currentColor; outline-offset: .25rem; }
     </style>
 </head>
@@ -41,10 +43,6 @@
     <header>
         <div class="bar">
             <a class="brand" href="/">BitSprint</a>
-            <nav aria-label="Site policies">
-                <a href="/privacy">Privacy Policy</a>
-                <a href="/terms">Terms of Service</a>
-            </nav>
         </div>
     </header>
     <main>
@@ -77,6 +75,7 @@
             }
         </article>
     </main>
+    <BitSprint.Components.Shared.SiteFooter />
 </body>
 </html>
 

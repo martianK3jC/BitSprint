@@ -15,3 +15,44 @@ a, .btn-link {
 .btn:focus, .btn:active:focus, .btn-link.nav-link:focus, .form-control:focus, .form-check-input:focus {
     box-shadow: 0 0 0 0.1rem white, 0 0 0 0.25rem #258cfb;
 }
+
+/* Match the workspace palette without loading interactive MudBlazor into Identity. */
+.account-shell {
+    background: #f8fafc;
+    color: #0f172a;
+    min-height: 100vh;
+    font-family: Inter, Roboto, system-ui, sans-serif;
+}
+.account-shell .account-appbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: .75rem 1rem;
+    min-height: 3.5rem;
+    background: #1e3a8a;
+    color: white;
+}
+.account-shell .account-brand { color: white; font-size: 1.25rem; font-weight: 700; text-decoration: none; }
+.account-shell .page { min-height: calc(100vh - 3.5rem); }
+.account-shell main { display: flex; flex-direction: column; min-width: 0; }
+.account-shell .content { flex: 1; padding-block: 1.5rem; overflow-wrap: anywhere; }
+.account-shell .sidebar { background: white; border-color: #dce5ef; }
+.account-shell .navbar-toggler { position: static; margin: .5rem 1rem; }
+.account-shell .account-settings-nav, .account-shell .account-settings-panel {
+    background: white;
+    border: 1px solid #dce5ef;
+    border-radius: .5rem;
+    padding: 1rem;
+    min-width: 0;
+}
+.account-shell .btn-primary, .account-shell .nav-pills .nav-link.active {
+    background: #1e3a8a;
+    border-color: #1e3a8a;
+    color: white;
+}
+.account-shell .form-control:focus { border-color: #1e3a8a; box-shadow: 0 0 0 .2rem rgba(30,58,138,.15); }
+.account-shell a:not(.account-brand):not(.active):not(.btn) { color: #1e3a8a; }
+@media (min-width: 641px) {
+    .account-shell .sidebar { flex: 0 0 250px; height: calc(100vh - 3.5rem); }
+}

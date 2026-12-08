@@ -1,15 +1,29 @@
 ﻿@inherits LayoutComponentBase
 
-<div class="page">
-    <div class="sidebar">
-        <NavMenu />
-    </div>
+<div class="account-shell">
+    <header class="account-appbar">
+        <AuthorizeView>
+            <Authorized>
+                <a class="account-brand" href="/app" data-enhance-nav="false">BitSprint</a>
+                <span class="shell-username" title="@context.User.Identity?.Name">@context.User.Identity?.Name</span>
+            </Authorized>
+            <NotAuthorized>
+                <a class="account-brand" href="/" data-enhance-nav="false">BitSprint</a>
+            </NotAuthorized>
+        </AuthorizeView>
+    </header>
+    <div class="page">
+        <div class="sidebar">
+            <NavMenu />
+        </div>
 
-    <main>
-        <article class="content px-4">
-            @Body
-        </article>
-    </main>
+        <main>
+            <article class="content px-4">
+                @Body
+            </article>
+            <BitSprint.Components.Shared.SiteFooter />
+        </main>
+    </div>
 </div>
 
 <div id="blazor-error-ui" data-nosnippet>

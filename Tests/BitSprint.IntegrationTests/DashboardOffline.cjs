@@ -36,6 +36,12 @@ async function signOut(page) {
 async function verifySummary(page) {
     await login(page, 'dashboard-owner-a', '/app');
     assert.equal(new URL(page.url()).pathname, '/app', 'Authenticated browser should land on the dashboard');
+    assert.equal(await drawer(page).getByRole('link', { name: 'Home', exact: true }).count(), 0);
+    assert.equal(await drawer(page).getByRole('link', { name: 'Account', exact: true }).count(), 1);
+    assert.equal(await page.locator('.mud-appbar a[href="/Account/Manage"]').count(), 0);
+    await page.locator('.mud-appbar .shell-username').waitFor();
+    await page.locator('footer.site-footer a[href="/privacy"]').waitFor();
+    await page.locator('footer.site-footer a[href="/terms"]').waitFor();
     await text(page, '1 of 4 tasks completed').waitFor();
     await text(page, '25%').waitFor();
     await text(page, '1 of 2 milestones completed').waitFor();
@@ -204,8 +210,8 @@ async function verifyRecovery(page, phone) {
 async function verifyCancellation(page) {
     await login(page, 'dashboard-owner-a');
     await heldReadStarted(page);
-    await drawer(page).getByRole('link', { name: 'Home', exact: true }).click();
-    await text(page, 'Organize coursework and projects with clarity.').waitFor();
+    await drawer(page).getByRole('link', { name: 'Work Items', exact: true }).click();
+    await page.getByRole('heading', { name: 'Work Items', level: 1 }).waitFor();
     assert.equal(await text(page, '1 of 4 tasks completed').count(), 0);
     await dashboard(page);
     await text(page, '1 of 4 tasks completed').waitFor();

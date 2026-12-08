@@ -12,16 +12,18 @@
                        Edge="Edge.Start"
                        aria-label="Toggle navigation menu"
                        OnClick="ToggleDrawer" />
-        <MudLink Href="/" Color="Color.Inherit" Underline="Underline.None" Typo="Typo.h6" Class="ml-2 font-weight-bold">
-            BitSprint
-        </MudLink>
+        <AuthorizeView>
+            <Authorized>
+                <MudLink Href="/app" Color="Color.Inherit" Underline="Underline.None" Typo="Typo.h6" Class="ml-2 font-weight-bold">BitSprint</MudLink>
+            </Authorized>
+            <NotAuthorized>
+                <MudLink Href="/" Color="Color.Inherit" Underline="Underline.None" Typo="Typo.h6" Class="ml-2 font-weight-bold">BitSprint</MudLink>
+            </NotAuthorized>
+        </AuthorizeView>
         <MudSpacer />
         <AuthorizeView>
             <Authorized>
-                <MudText Typo="Typo.body2" Class="mr-3 d-none d-sm-inline">@context.User.Identity?.Name</MudText>
-                <MudButton Href="/Account/Manage" data-enhance-nav="false" Variant="Variant.Text" Color="Color.Inherit" Size="Size.Small">
-                    Account
-                </MudButton>
+                <MudText Typo="Typo.body2" Class="shell-username" title="@context.User.Identity?.Name">@context.User.Identity?.Name</MudText>
             </Authorized>
             <NotAuthorized>
                 <MudButton Href="/Account/Login" data-enhance-nav="false" Variant="Variant.Text" Color="Color.Inherit" Size="Size.Small">
@@ -36,9 +38,6 @@
 
     <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Elevation="1" Variant="DrawerVariant.Responsive">
         <MudNavMenu Class="pt-2">
-            <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Home">
-                Home
-            </MudNavLink>
             <AuthorizeView>
                 <Authorized>
                     <MudNavLink Href="/app" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Dashboard">
@@ -49,7 +48,7 @@
                     </MudNavLink>
                     <MudDivider Class="my-2" />
                     <MudNavLink Href="/Account/Manage" ForceLoad="true" Icon="@Icons.Material.Filled.ManageAccounts">
-                        Account (@context.User.Identity?.Name)
+                        Account
                     </MudNavLink>
                     <form action="Account/Logout" method="post" data-enhance="false" class="px-2 py-1">
                         @if (!string.IsNullOrEmpty(LogoutAntiforgeryToken))
@@ -80,10 +79,11 @@
         </MudNavMenu>
     </MudDrawer>
 
-    <MudMainContent>
-        <MudContainer MaxWidth="MaxWidth.Large" Class="py-6 px-4">
+    <MudMainContent Class="workspace-main-content">
+        <MudContainer MaxWidth="MaxWidth.Large" Class="py-6 px-4 workspace-content">
             @Body
         </MudContainer>
+        <BitSprint.Components.Shared.SiteFooter />
     </MudMainContent>
 </MudLayout>
 

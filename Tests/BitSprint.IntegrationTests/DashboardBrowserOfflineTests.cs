@@ -75,7 +75,10 @@ public sealed class DashboardBrowserOfflineTests
         var controlled = new ControlledDashboardFactory(store);
         await RunBrowserAsync(store, "cancel", controlled);
         Assert.True(controlled.Canceled.Task.IsCompletedSuccessfully, "Leaving the dashboard must cancel its in-flight read.");
-        Assert.Equal(2, controlled.Attempts);
+        // Dashboard (canceled), Work Items (list), then Dashboard (fresh read).
+        // Both services use this fixture's shared context factory.
+        Assert.Equal(3, controlled.Attempts);
+        Assert.Equal(0, controlled.QueryFailures);
     }
 
     private static async Task VerifyRecoveryAsync(string scenario)

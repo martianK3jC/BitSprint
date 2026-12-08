@@ -242,9 +242,20 @@ public sealed class CandidatePasswordModeOfflineTests
         using var visitor = Client(app);
         if (!publicMode)
             await Admit(visitor);
+        var registrationPage = await visitor.GetStringAsync(Register);
+        Assert.Contains("class=\"site-footer\"", registrationPage);
+        Assert.DoesNotContain("href=\"app/work-items\"", registrationPage);
+        Assert.DoesNotMatch(@"<a[^>]*>\s*(?:<span[^>]*></span>\s*)?Home\s*</a>", registrationPage);
         using var registered = await Submit(visitor, Register, Registration("NavigationStudent"));
         await AssertRegisteredSession(visitor, registered);
         var profile = await visitor.GetStringAsync("/Account/Manage");
+        Assert.Contains("class=\"account-appbar\"", profile);
+        Assert.Contains("class=\"shell-username\"", profile);
+        Assert.Contains("href=\"app\"", profile);
+        Assert.Contains("href=\"app/work-items\"", profile);
+        Assert.Contains("class=\"site-footer\"", profile);
+        Assert.Contains("href=\"/privacy\"", profile);
+        Assert.Contains("href=\"/terms\"", profile);
         Assert.Contains("href=\"Account/Manage/ChangePassword\"", profile);
         Assert.Contains("href=\"Account/Manage/PersonalData\"", profile);
         Assert.DoesNotContain("href=\"Account/Manage/Email\"", profile);
@@ -288,7 +299,8 @@ public sealed class CandidatePasswordModeOfflineTests
         var request = new CertificateRequest($"CN={host}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
         await using var app = CreateApp(store, sender, new OfflineCandidateKeys.MemoryRepository(),
-            publicMode: true, publicOrigin: $"https://{host}");
+            publicMode: true, publicOrigin: $"https://{host}")
+            .WithWebHostBuilder(builder => builder.UseStaticWebAssets());
         app.UseKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
         using var client = app.CreateClient();
         var root = app.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath;

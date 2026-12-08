@@ -71,6 +71,7 @@ public sealed class ProductionSecurityOfflineTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadAsStringAsync();
         Assert.Contains(title, body);
+        Assert.Contains("class=\"site-footer\"", body);
         Assert.Contains("href=\"/privacy\"", body);
         Assert.Contains("href=\"/terms\"", body);
         Assert.DoesNotContain("_framework/", body);
