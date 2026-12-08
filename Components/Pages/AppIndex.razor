@@ -10,6 +10,11 @@
 
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-4">Dashboard</MudText>
 
+@if (Registered == true)
+{
+    <MudAlert Severity="Severity.Success" Class="mb-4">Account created successfully.</MudAlert>
+}
+
 @if (_result is null)
 {
     <p role="status">Loading dashboard…</p>
@@ -66,6 +71,9 @@ else
 }
 
 @code {
+    [SupplyParameterFromQuery(Name = "registered")]
+    private bool? Registered { get; set; }
+
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationStateTask { get; set; } = default!;
 

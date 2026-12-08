@@ -1,3 +1,7 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Hosting;
 using System.Net;
 using System.Text.RegularExpressions;
 using BitSprint.Data;
@@ -49,6 +53,8 @@ public sealed class CandidatePasswordModeOfflineTests
         using var enrolledB = await Submit(b, Register, Registration("StudentB"));
         Assert.Equal(HttpStatusCode.Redirect, enrolledA.StatusCode);
         Assert.Equal(HttpStatusCode.Redirect, enrolledB.StatusCode);
+        await AssertRegisteredSession(a, enrolledA);
+        await AssertRegisteredSession(b, enrolledB);
         using var duplicate = await Submit(b, Register, Registration("studenta"));
         Assert.Equal(HttpStatusCode.OK, duplicate.StatusCode);
         using var weak = await Submit(b, Register, Registration("StudentC", "abcdef"));
@@ -113,9 +119,8 @@ public sealed class CandidatePasswordModeOfflineTests
         var admission = await Admit(candidate);
         using var enrolled = await Submit(candidate, Register, Registration("TransitionTester"));
         Assert.Equal(HttpStatusCode.Redirect, enrolled.StatusCode);
-        using var signedIn = await SignIn(candidate, "TransitionTester");
-        Assert.Equal(HttpStatusCode.Redirect, signedIn.StatusCode);
-        var identityCookie = Cookie(signedIn, ".AspNetCore.Identity.Application");
+        await AssertRegisteredSession(candidate, enrolled);
+        var identityCookie = Cookie(enrolled, ".AspNetCore.Identity.Application");
         string userId;
         string placeholder;
         await using (var db = store.CreateDbContext())
@@ -212,8 +217,7 @@ public sealed class CandidatePasswordModeOfflineTests
         Assert.Equal(HttpStatusCode.Forbidden, crossOrigin.StatusCode);
         using var registered = await Submit(visitor, Register, Registration("OrdinaryVisitor"));
         Assert.Equal(HttpStatusCode.Redirect, registered.StatusCode);
-        using var signedIn = await SignIn(visitor, "OrdinaryVisitor");
-        Assert.Equal(HttpStatusCode.Redirect, signedIn.StatusCode);
+        await AssertRegisteredSession(visitor, registered);
         Assert.DoesNotContain("Retained private project", await visitor.GetStringAsync("/app/work-items"));
 
         using var returning = Client(launch);
@@ -251,8 +255,55 @@ public sealed class CandidatePasswordModeOfflineTests
         Assert.Empty(db.Users);
     }
 
+    [RegistrationBrowserFact]
+    public async Task PublicRegistrationAutomaticallySignsInThroughChromium()
+    {
+        const string host = "release.example.invalid";
+        await using var store = await Store.CreateAsync();
+        var sender = new OfflineEmailSender(sendSucceeds: true);
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest($"CN={host}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        await using var app = CreateApp(store, sender, new OfflineCandidateKeys.MemoryRepository(),
+            publicMode: true, publicOrigin: $"https://{host}");
+        app.UseKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
+        using var client = app.CreateClient();
+        var root = app.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath;
+        var browser = new ProcessStartInfo("node") { RedirectStandardError = true };
+        browser.ArgumentList.Add(Path.Combine(root, "Tests", "BitSprint.IntegrationTests", "PublicLaunchBrowser.cjs"));
+        browser.ArgumentList.Add(client.BaseAddress!.Port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        browser.ArgumentList.Add("registration-only");
+        using var process = Process.Start(browser)!;
+        var errors = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        finally
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+        Assert.True(process.ExitCode == 0, await errors);
+        await using var db = store.CreateDbContext();
+        Assert.Equal(2, await db.Users.CountAsync());
+        Assert.Equal(0, sender.Attempts);
+        Assert.Equal(0, sender.ResetAttempts);
+    }
+
+    private sealed class RegistrationBrowserFactAttribute : FactAttribute
+    {
+        public RegistrationBrowserFactAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BITSPRINT_OFFLINE_PLAYWRIGHT_MODULE")))
+                Skip = "Set BITSPRINT_OFFLINE_PLAYWRIGHT_MODULE to run Chromium.";
+        }
+    }
+
     private static WebApplicationFactory<Program> CreateApp(Store store, OfflineEmailSender sender,
-        OfflineCandidateKeys.MemoryRepository keys, bool enabled = true, bool publicMode = false) => new OfflineApp(sender: sender,
+        OfflineCandidateKeys.MemoryRepository keys, bool enabled = true, bool publicMode = false, string publicOrigin = "https://localhost") => new OfflineApp(sender: sender,
+        publicOrigin: publicOrigin,
         securitySettings: new Dictionary<string, string?>
         {
             ["CandidateAccess:Enabled"] = publicMode ? "false" : "true",
@@ -277,6 +328,17 @@ public sealed class CandidatePasswordModeOfflineTests
                 services.PostConfigure<KeyManagementOptions>(options => options.XmlRepository = keys);
             }
         }));
+
+    private static async Task AssertRegisteredSession(HttpClient client, HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var destination = new Uri(Origin, response.Headers.Location!);
+        Assert.Equal("/app?registered=true", destination.PathAndQuery);
+        Assert.NotEmpty(Cookie(response, ".AspNetCore.Identity.Application"));
+        using var dashboard = await client.GetAsync(destination);
+        Assert.Equal(HttpStatusCode.OK, dashboard.StatusCode);
+        Assert.Contains("Account created successfully.", await dashboard.Content.ReadAsStringAsync());
+    }
 
     private static HttpClient Client(WebApplicationFactory<Program> app) =>
         app.CreateClient(new() { BaseAddress = Origin, AllowAutoRedirect = false });

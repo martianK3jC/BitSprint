@@ -6,9 +6,12 @@
 @using Microsoft.AspNetCore.Antiforgery
 @using Microsoft.AspNetCore.Identity
 @using Microsoft.AspNetCore.WebUtilities
+@using Microsoft.EntityFrameworkCore
+@using Npgsql
 @using BitSprint.Data
 
 @inject UserManager<ApplicationUser> UserManager
+@inject SignInManager<ApplicationUser> SignInManager
 @inject ProductionAccountPolicy AccountPolicy
 @inject IAntiforgery Antiforgery
 @inject AccountRegistration Registration
@@ -137,7 +140,23 @@
 
         if (Input.UsernamePasswordOnly)
         {
-            RedirectManager.RedirectTo("Account/Login");
+            // Use the same confirmation policy and password checks as username login.
+            try
+            {
+                var result = await CandidatePasswordAccount.SignInAsync(
+                    SignInManager, HttpContext, user, Input.Password, rememberMe: false);
+                if (result.Succeeded)
+                {
+                    RedirectManager.RedirectTo("app", new() { ["registered"] = "true" });
+                    return;
+                }
+            }
+            catch (Exception exception) when (exception is NpgsqlException or DbUpdateException)
+            {
+                Logger.LogWarning("Automatic sign-in after registration could not be completed.");
+            }
+
+            Message = "Error: Your account was created, but automatic sign-in could not be completed. Please sign in with your username and password.";
             return;
         }
 

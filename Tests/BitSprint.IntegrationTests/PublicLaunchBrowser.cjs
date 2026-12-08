@@ -37,7 +37,9 @@ async function register(page, username) {
     await page.getByLabel('Password', { exact: true }).fill(password);
     await page.getByLabel('Confirm password', { exact: true }).fill(password);
     await page.getByRole('button', { name: 'Register', exact: true }).click();
-    await page.waitForURL(`${origin}/Account/Login`);
+    await page.waitForURL(`${origin}/app?registered=true`);
+    await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor();
+    await page.getByText('Account created successfully.', { exact: true }).waitFor();
 }
 
 async function signIn(page, username) {
@@ -124,12 +126,25 @@ async function createWorkspace(page) {
 
 async function run() {
     await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
-    const engine = phase === 'create' ? playwright.chromium : playwright.firefox;
+    const engine = (phase === 'create' || phase === 'registration-only') ? playwright.chromium : playwright.firefox;
     const browser = await engine.launch({ proxy: { server: `http://127.0.0.1:${proxy.address().port}` } });
     try {
         const a = await browser.newPage({ ignoreHTTPSErrors: true });
         const b = await browser.newPage({ ignoreHTTPSErrors: true });
         for (const page of [a, b]) page.setDefaultTimeout(12000);
+        if (phase === 'registration-only') {
+            await register(a, 'BrowserStudentA');
+            await register(b, 'BrowserStudentB');
+            for (const page of [a, b]) {
+                const identity = (await page.context().cookies(origin))
+                    .find(cookie => cookie.name === '.AspNetCore.Identity.Application');
+                assert.ok(identity?.secure && identity.httpOnly);
+                await page.reload();
+                await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor();
+            }
+            console.log('Chromium: both registrations reached Dashboard with authenticated cookies without separate login.');
+            return;
+        }
         if (phase === 'probe-missing') {
             await register(a, 'BrowserStudentA');
             await signIn(a, 'BrowserStudentA');
