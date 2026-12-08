@@ -46,7 +46,8 @@ internal sealed class AccountConfirmationService(
 
     public async Task TrySendNeutralResendAsync(ApplicationUser? user, NavigationManager navigation)
     {
-        if (user is null || user.EmailConfirmed || await userManager.GetEmailAsync(user) is not { Length: > 0 } storedEmail)
+        if (user is null || user.EmailConfirmed || await userManager.GetEmailAsync(user) is not { Length: > 0 } storedEmail
+            || CandidatePasswordAccount.IsTemporary(storedEmail))
         {
             return;
         }

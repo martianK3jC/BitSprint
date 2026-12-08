@@ -3,11 +3,14 @@
 @using System.ComponentModel.DataAnnotations
 @using System.Text
 @using System.Text.Encodings.Web
+@using Microsoft.AspNetCore.Antiforgery
 @using Microsoft.AspNetCore.Identity
 @using Microsoft.AspNetCore.WebUtilities
 @using BitSprint.Data
 
 @inject UserManager<ApplicationUser> UserManager
+@inject ProductionAccountPolicy AccountPolicy
+@inject IAntiforgery Antiforgery
 @inject AccountRegistration Registration
 @inject AccountConfirmationService ConfirmationService
 @inject IEmailSender<ApplicationUser> EmailSender
@@ -29,19 +32,26 @@
             <p class="mb-3"><a href="Account/ResendEmailConfirmation">Resend email confirmation</a></p>
         }
         <EditForm Model="Input" Context="editContext" method="post" OnValidSubmit="RegisterUser" FormName="register">
+            @if (formToken is { } token)
+            {
+                <input type="hidden" name="@token.FormFieldName" value="@token.RequestToken" />
+            }
             <DataAnnotationsValidator />
             <div role="alert" aria-atomic="true">
                 <ValidationSummary class="text-danger" />
             </div>
+            @if (!Input.UsernamePasswordOnly)
+            {
+                <div class="form-floating mb-3">
+                    <InputText @bind-Value="Input.Email" id="Input.Email" class="form-control" autocomplete="username" aria-required="true" placeholder="name@example.com" />
+                    <label for="Input.Email">
+                        <DisplayName For="() => Input.Email" />
+                    </label>
+                    <ValidationMessage For="() => Input.Email" class="text-danger" />
+                </div>
+            }
             <div class="form-floating mb-3">
-                <InputText @bind-Value="Input.Email" id="Input.Email" class="form-control" autocomplete="username" aria-required="true" placeholder="name@example.com" />
-                <label for="Input.Email">
-                    <DisplayName For="() => Input.Email" />
-                </label>
-                <ValidationMessage For="() => Input.Email" class="text-danger" />
-            </div>
-            <div class="form-floating mb-3">
-                <InputText @bind-Value="Input.UserName" id="Input.UserName" class="form-control" autocomplete="nickname" aria-required="true" placeholder="Username" />
+                <InputText @bind-Value="Input.UserName" id="Input.UserName" class="form-control" autocomplete="@(Input.UsernamePasswordOnly ? "username" : "nickname")" aria-required="true" placeholder="Username" />
                 <label for="Input.UserName">Username</label>
                 <ValidationMessage For="() => Input.UserName" class="text-danger" />
             </div>
@@ -81,6 +91,10 @@
 
 @code {
     private string? Message { get; set; }
+    private AntiforgeryTokenSet? formToken;
+
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
 
     [SupplyParameterFromTempData(Name = RegisterConfirmation.LinkSentMessageKey)]
     private string? LinkSentMessage { get; set; }
@@ -94,16 +108,36 @@
     protected override void OnInitialized()
     {
         Input ??= new();
+        Input.UsernamePasswordOnly = AccountPolicy.CanUseCandidatePassword(HttpContext);
+        if (Input.UsernamePasswordOnly)
+        {
+            formToken = Antiforgery.GetAndStoreTokens(HttpContext);
+        }
+        if (Input.UsernamePasswordOnly || string.IsNullOrEmpty(Input.Email))
+        {
+            Input.Email = null;
+        }
         LinkSentMessage = null;
         PendingResendToken = null;
     }
 
     private async Task RegisterUser()
     {
+        if (Input.UsernamePasswordOnly && !await CandidatePasswordAccount.ValidateFormAsync(Antiforgery, HttpContext))
+        {
+            return;
+        }
+
         var (user, message) = await Registration.CreateAsync(Input.Email, Input.UserName, Input.Password);
         if (user is null)
         {
             Message = message;
+            return;
+        }
+
+        if (Input.UsernamePasswordOnly)
+        {
+            RedirectManager.RedirectTo("Account/Login");
             return;
         }
 
@@ -134,13 +168,14 @@
         RedirectManager.RedirectTo("Account/RegisterConfirmation");
     }
 
-    private sealed class InputModel
+    private sealed class InputModel : IValidatableObject
     {
-        [Required]
+        internal bool UsernamePasswordOnly { get; set; }
+
         [EmailAddress]
         [StringLength(256)]
         [Display(Name = "Email")]
-        public string Email { get; set; } = "";
+        public string? Email { get; set; }
 
         [Required]
         [RegularExpression("[A-Za-z][A-Za-z0-9_]{2,23}",
@@ -159,5 +194,13 @@
         [Display(Name = "Confirm password")]
         [Compare(nameof(Password), ErrorMessage = "The password and confirmation password do not match.")]
         public string ConfirmPassword { get; set; } = "";
+
+        public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+        {
+            if (!UsernamePasswordOnly && string.IsNullOrWhiteSpace(Email))
+            {
+                yield return new ValidationResult("The Email field is required.", [nameof(Email)]);
+            }
+        }
     }
 }

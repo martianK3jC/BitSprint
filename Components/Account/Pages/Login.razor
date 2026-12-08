@@ -2,12 +2,14 @@
 
 @using System.ComponentModel.DataAnnotations
 @using Microsoft.AspNetCore.Authentication
+@using Microsoft.AspNetCore.Antiforgery
 @using Microsoft.AspNetCore.Identity
 @using Microsoft.EntityFrameworkCore
 @using Npgsql
 @using BitSprint.Data
 
 @inject ProductionAccountPolicy AccountPolicy
+@inject IAntiforgery Antiforgery
 @inject UserManager<ApplicationUser> UserManager
 @inject SignInManager<ApplicationUser> SignInManager
 @inject ILogger<Login> Logger
@@ -22,6 +24,10 @@
         <section>
             <StatusMessage Message="@errorMessage" />
             <EditForm EditContext="editContext" method="post" OnSubmit="LoginUser" FormName="login">
+                @if (formToken is { } token)
+                {
+                    <input type="hidden" name="@token.FormFieldName" value="@token.RequestToken" />
+                }
                 <DataAnnotationsValidator />
                 <h2>Use a local account to log in.</h2>
                 <hr />
@@ -29,11 +35,20 @@
                     <ValidationSummary class="text-danger" />
                 </div>
                 <div class="form-floating mb-3">
-                    <InputText @bind-Value="Input.Email" id="Input.Email" class="form-control" autocomplete="username webauthn" aria-required="true" placeholder="name@example.com" />
-                    <label for="Input.Email" class="form-label">
-                        <DisplayName For="() => Input.Email" />
-                    </label>
-                    <ValidationMessage For="() => Input.Email" class="text-danger" />
+                    @if (Input.UsernamePasswordOnly)
+                    {
+                        <InputText @bind-Value="Input.UserName" id="Input.UserName" class="form-control" autocomplete="username" aria-required="true" placeholder="Username" />
+                        <label for="Input.UserName" class="form-label">Username</label>
+                        <ValidationMessage For="() => Input.UserName" class="text-danger" />
+                    }
+                    else
+                    {
+                        <InputText @bind-Value="Input.Email" id="Input.Email" class="form-control" autocomplete="username webauthn" aria-required="true" placeholder="name@example.com" />
+                        <label for="Input.Email" class="form-label">
+                            <DisplayName For="() => Input.Email" />
+                        </label>
+                        <ValidationMessage For="() => Input.Email" class="text-danger" />
+                    }
                 </div>
                 @* The named field posts to Input without rendering a submitted password in the response. *@
                 <div class="form-floating mb-3">
@@ -54,25 +69,34 @@
                 <div>
                     <button type="submit" class="w-100 btn btn-lg btn-primary">Log in</button>
                 </div>
-                <hr />
-                <div class="d-flex flex-column">
-                    <span class="text-secondary mx-auto mt-2">OR</span>
-                    <PasskeySubmit Operation="PasskeyOperation.Request" Name="Input.Passkey" EmailName="Input.Email" class="btn btn-link mx-auto">Log in with a passkey</PasskeySubmit>
-                </div>
+                @if (!Input.UsernamePasswordOnly)
+                {
+                    <hr />
+                    <div class="d-flex flex-column">
+                        <span class="text-secondary mx-auto mt-2">OR</span>
+                        <PasskeySubmit Operation="PasskeyOperation.Request" Name="Input.Passkey" EmailName="Input.Email" class="btn btn-link mx-auto">Log in with a passkey</PasskeySubmit>
+                    </div>
+                }
                 <hr />
                 <div>
-                    <p>
-                        <a href="Account/ForgotPassword">Forgot your password?</a>
-                    </p>
+                    @if (!Input.UsernamePasswordOnly)
+                    {
+                        <p>
+                            <a href="Account/ForgotPassword">Forgot your password?</a>
+                        </p>
+                    }
                     @if (!AccountPolicy.IsProduction || AccountPolicy.CandidateEnabled)
                     {
                         <p>
                             <a href="@(NavigationManager.GetUriWithQueryParameters("Account/Register", new Dictionary<string, object?> { ["ReturnUrl"] = ReturnUrl }))">Register as a new user</a>
                         </p>
                     }
-                    <p>
-                        <a href="Account/ResendEmailConfirmation">Resend email confirmation</a>
-                    </p>
+                    @if (!Input.UsernamePasswordOnly)
+                    {
+                        <p>
+                            <a href="Account/ResendEmailConfirmation">Resend email confirmation</a>
+                        </p>
+                    }
                 </div>
             </EditForm>
         </section>
@@ -83,6 +107,7 @@
     private const string InvalidLoginMessage = "Error: Invalid login attempt.";
     private string? errorMessage;
     private EditContext editContext = default!;
+    private AntiforgeryTokenSet? formToken;
 
     [CascadingParameter]
     private HttpContext HttpContext { get; set; } = default!;
@@ -101,6 +126,15 @@
         errorMessage = IdentityStatusMessage;
         IdentityStatusMessage = null;
         Input ??= new();
+        Input.UsernamePasswordOnly = AccountPolicy.CanUseCandidatePassword(HttpContext);
+        if (Input.UsernamePasswordOnly)
+        {
+            formToken = Antiforgery.GetAndStoreTokens(HttpContext);
+        }
+        if (Input.UsernamePasswordOnly || string.IsNullOrEmpty(Input.Email))
+        {
+            Input.Email = null;
+        }
 
         editContext = new EditContext(Input);
 
@@ -113,7 +147,12 @@
 
     public async Task LoginUser()
     {
-        if (!string.IsNullOrEmpty(Input.Passkey?.Error))
+        if (Input.UsernamePasswordOnly && !await CandidatePasswordAccount.ValidateFormAsync(Antiforgery, HttpContext))
+        {
+            return;
+        }
+
+        if ((Input.UsernamePasswordOnly && Input.Passkey is not null) || !string.IsNullOrEmpty(Input.Passkey?.Error))
         {
             errorMessage = InvalidLoginMessage;
             return;
@@ -135,10 +174,21 @@
                     return;
                 }
 
-                var user = await UserManager.FindByEmailAsync(Input.Email);
-                result = user is null
-                    ? SignInResult.Failed
-                    : await SignInManager.PasswordSignInAsync(user, Input.Password, Input.RememberMe, lockoutOnFailure: false);
+                var user = Input.UsernamePasswordOnly
+                    ? await UserManager.FindByNameAsync(Input.UserName!)
+                    : await UserManager.FindByEmailAsync(Input.Email!);
+                if (user is null)
+                {
+                    result = SignInResult.Failed;
+                }
+                else if (Input.UsernamePasswordOnly)
+                {
+                    result = await CandidatePasswordAccount.SignInAsync(SignInManager, HttpContext, user, Input.Password, Input.RememberMe);
+                }
+                else
+                {
+                    result = await SignInManager.PasswordSignInAsync(user, Input.Password, Input.RememberMe, lockoutOnFailure: false);
+                }
             }
         }
         catch (Exception exception) when (exception is NpgsqlException or DbUpdateException)
@@ -170,13 +220,17 @@
         }
     }
 
-    private sealed class InputModel
+    private sealed class InputModel : IValidatableObject
     {
-        [Required]
+        internal bool UsernamePasswordOnly { get; set; }
+
         [EmailAddress]
         [StringLength(256)]
         [Display(Name = "Email")]
-        public string Email { get; set; } = "";
+        public string? Email { get; set; }
+
+        [StringLength(256)]
+        public string? UserName { get; set; }
 
         [Required]
         [DataType(DataType.Password)]
@@ -187,5 +241,17 @@
         public bool RememberMe { get; set; }
 
         public PasskeyInputModel? Passkey { get; set; }
+
+        public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+        {
+            if (UsernamePasswordOnly && string.IsNullOrWhiteSpace(UserName))
+            {
+                yield return new ValidationResult("The Username field is required.", [nameof(UserName)]);
+            }
+            else if (!UsernamePasswordOnly && string.IsNullOrWhiteSpace(Email))
+            {
+                yield return new ValidationResult("The Email field is required.", [nameof(Email)]);
+            }
+        }
     }
 }

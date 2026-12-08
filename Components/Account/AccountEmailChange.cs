@@ -14,7 +14,7 @@ internal sealed class AccountEmailChange(UserManager<ApplicationUser> users, ISe
 
     internal static bool IsValidAddress(string? email) =>
         email is { Length: > 0 and <= 256 } && !email.Any(char.IsControl)
-        && AccountEmailAddress.TryParseBareMailbox(email, out _);
+        && !CandidatePasswordAccount.IsTemporary(email) && AccountEmailAddress.TryParseBareMailbox(email, out _);
 
     internal async Task<(ApplicationUser? User, string? Error)> ConfirmAsync(
         ClaimsPrincipal principal, string email, string token)
@@ -24,7 +24,8 @@ internal sealed class AccountEmailChange(UserManager<ApplicationUser> users, ISe
         try
         {
             user = await users.GetUserAsync(principal);
-            if (user is null || users.NormalizeEmail(email) == users.NormalizeEmail(user.Email))
+            if (user is null || CandidatePasswordAccount.IsTemporary(user.Email)
+                || users.NormalizeEmail(email) == users.NormalizeEmail(user.Email))
             {
                 return (null, InvalidLink);
             }

@@ -17,19 +17,34 @@ internal sealed class AccountRegistration(
         "Error: We couldn't confirm that registration went through. Try again later or use Resend email confirmation.";
 
     public async Task<(ApplicationUser? User, string? Message)> CreateAsync(
-        string email, string userName, string password)
+        string? email, string userName, string password)
     {
-        if (!AccountEmailAddress.TryParseBareMailbox(email, out var mailbox))
-        {
-            return (null, "Error: Enter a valid email address without a display name or surrounding spaces.");
-        }
-
-        if (!policy.CanRegister(contextAccessor.HttpContext) || !policy.CanDeliver(mailbox.Address))
+        var context = contextAccessor.HttpContext;
+        if (!policy.CanRegister(context))
         {
             return (null, ConflictMessage);
         }
 
-        var user = new ApplicationUser { Email = mailbox.Address, UserName = userName };
+        var user = new ApplicationUser { UserName = userName };
+        if (policy.CanUseCandidatePassword(context))
+        {
+            user.Email = user.Id + CandidatePasswordAccount.EmailSuffix;
+        }
+        else
+        {
+            if (email is null || !AccountEmailAddress.TryParseBareMailbox(email, out var mailbox))
+            {
+                return (null, "Error: Enter a valid email address without a display name or surrounding spaces.");
+            }
+
+            if (!policy.CanDeliver(mailbox.Address))
+            {
+                return (null, ConflictMessage);
+            }
+
+            user.Email = mailbox.Address;
+        }
+
         try
         {
             // Identity checks both normalized identifiers before inserting. The database

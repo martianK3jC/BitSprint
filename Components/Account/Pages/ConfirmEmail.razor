@@ -56,7 +56,7 @@ else
         try
         {
             var user = await UserManager.FindByIdAsync(UserId);
-            if (user is null)
+            if (user is null || CandidatePasswordAccount.IsTemporary(user.Email))
             {
                 return;
             }

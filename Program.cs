@@ -73,6 +73,8 @@ builder.Services.AddHttpContextAccessor();
 if (builder.Environment.IsProduction())
 {
     builder.Services.AddSingleton<CandidateAccessGate>();
+    builder.Services.AddScoped<IUserConfirmation<ApplicationUser>, CandidatePasswordAccount>();
+    builder.Services.PostConfigure<CookieAuthenticationOptions>(IdentityConstants.ApplicationScheme, CandidatePasswordAccount.ConfigureCookie);
     foreach (var scheme in new[] { IdentityConstants.ApplicationScheme, IdentityConstants.ExternalScheme,
         IdentityConstants.TwoFactorRememberMeScheme, IdentityConstants.TwoFactorUserIdScheme })
     {

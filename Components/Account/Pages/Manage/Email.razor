@@ -97,6 +97,13 @@
             return;
         }
 
+        if (CandidatePasswordAccount.IsTemporary(user.Email))
+        {
+            message = "Email settings are unavailable for this temporary account.";
+            user = null;
+            return;
+        }
+
         email = await UserManager.GetEmailAsync(user);
         isEmailConfirmed = await UserManager.IsEmailConfirmedAsync(user);
 
