@@ -81,6 +81,57 @@ public sealed class ProductionSecurityOfflineTests
         Assert.Equal(HttpStatusCode.OK, head.StatusCode);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublicLaunchNoticeHidesAccountNavigationWithoutValidAdmission(bool invalidCookie)
+    {
+        await using var app = new OfflineApp(securitySettings: CandidateSettings());
+        using var client = Client(app);
+        if (invalidCookie)
+        {
+            client.DefaultRequestHeaders.Add("Cookie", $"{CandidateAccessGate.Cookie}=invalid-proof");
+        }
+
+        using var response = await client.GetAsync("/");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains("BitSprint is under development.", body);
+        Assert.DoesNotContain("/Account/Login", body);
+        Assert.DoesNotContain("/Account/Register", body);
+        Assert.DoesNotContain("Sign In", body);
+        Assert.DoesNotContain("Create Account", body);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PublicLaunchNoticeLeavesNormalNavigationForAdmittedOrUnrestrictedVisitors(bool candidateEnabled)
+    {
+        var settings = CandidateSettings();
+        settings["CandidateAccess:Enabled"] = candidateEnabled ? "true" : "false";
+        settings["PublicInformation:GoogleSiteVerification"] = "synthetic-launch-verification";
+        await using var app = new OfflineApp(securitySettings: settings);
+        using var client = Client(app);
+        if (candidateEnabled)
+        {
+            using var admitted = await Post(client, CandidateAccessGate.Path, new()
+            {
+                ["code"] = OfflineCandidateKeys.TesterSecret,
+                ["__RequestVerificationToken"] = await AccessToken(client)
+            });
+            Assert.Equal(HttpStatusCode.SeeOther, admitted.StatusCode);
+        }
+
+        var home = await client.GetStringAsync("/");
+        Assert.DoesNotContain("BitSprint is under development.", home);
+        Assert.Contains("href=\"/Account/Login\"", home);
+        Assert.Contains("href=\"/Account/Register\"", home);
+        Assert.Contains("Create Account", home);
+        Assert.Contains("content=\"synthetic-launch-verification\"", home);
+    }
+
     [Fact]
     public async Task PublicInformationExposesOnlyTheConfiguredVerificationTagOnTheHomePage()
     {
