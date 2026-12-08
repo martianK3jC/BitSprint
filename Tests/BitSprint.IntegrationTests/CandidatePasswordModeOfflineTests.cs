@@ -234,6 +234,35 @@ public sealed class CandidatePasswordModeOfflineTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task DuplicateUsernameRegistrationShowsErrorWithoutEmailInstructions(bool publicMode)
+    {
+        await using var store = await Store.CreateAsync();
+        var sender = new OfflineEmailSender(sendSucceeds: true);
+        await using var app = CreateApp(store, sender, new OfflineCandidateKeys.MemoryRepository(), publicMode: publicMode);
+        using var original = Client(app);
+        using var duplicate = Client(app);
+        if (!publicMode)
+        {
+            await Admit(original);
+            await Admit(duplicate);
+        }
+        using var registered = await Submit(original, Register, Registration("ExistingStudent"));
+        await AssertRegisteredSession(original, registered);
+        using var rejected = await Submit(duplicate, Register, Registration("existingstudent"));
+        Assert.Equal(HttpStatusCode.OK, rejected.StatusCode);
+        var html = await rejected.Content.ReadAsStringAsync();
+        Assert.Contains("class=\"alert alert-danger\"", html);
+        Assert.Contains("Try a different username, or log in if you already have an account.", html);
+        Assert.DoesNotContain("confirmation email", html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch(@"(?i)href\s*=\s*""/?Account/ResendEmailConfirmation\b", html);
+        await using var db = store.CreateDbContext();
+        Assert.Equal(1, await db.Users.CountAsync());
+        Assert.Equal(0, sender.Attempts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task UsernamePasswordModeHidesUnusedAccountNavigation(bool publicMode)
     {
         await using var store = await Store.CreateAsync();

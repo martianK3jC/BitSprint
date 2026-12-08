@@ -20,13 +20,20 @@ internal sealed class AccountRegistration(
         string? email, string userName, string password)
     {
         var context = contextAccessor.HttpContext;
+        var usernamePasswordOnly = policy.CanUseUsernamePassword(context);
+        var conflictMessage = usernamePasswordOnly
+            ? "Error: Could not register with those details. Try a different username, or log in if you already have an account."
+            : ConflictMessage;
+        var retryMessage = usernamePasswordOnly
+            ? "Error: We couldn't confirm that registration went through. Try signing in, or try again later."
+            : RetryMessage;
         if (!policy.CanRegister(context))
         {
-            return (null, ConflictMessage);
+            return (null, conflictMessage);
         }
 
         var user = new ApplicationUser { UserName = userName };
-        if (policy.CanUseUsernamePassword(context))
+        if (usernamePasswordOnly)
         {
             user.Email = user.Id + CandidatePasswordAccount.EmailSuffix;
         }
@@ -39,7 +46,7 @@ internal sealed class AccountRegistration(
 
             if (!policy.CanDeliver(mailbox.Address))
             {
-                return (null, ConflictMessage);
+                return (null, conflictMessage);
             }
 
             user.Email = mailbox.Address;
@@ -58,7 +65,7 @@ internal sealed class AccountRegistration(
             if (result.Errors.Any(error => error.Code is
                 nameof(IdentityErrorDescriber.DuplicateEmail) or nameof(IdentityErrorDescriber.DuplicateUserName)))
             {
-                return (null, ConflictMessage);
+                return (null, conflictMessage);
             }
 
             return (null, string.Join(" ", result.Errors.Select(error => error.Description)));
@@ -71,14 +78,14 @@ internal sealed class AccountRegistration(
                 ConstraintName: "EmailIndex" or "UserNameIndex"
             })
         {
-            return (null, ConflictMessage);
+            return (null, conflictMessage);
         }
         catch (Exception exception) when (exception is DbUpdateException or NpgsqlException)
         {
             // A failed response can follow a commit. Query by this attempt's new ID
             // in a fresh scope so an added entity in the failed context cannot be mistaken for a saved row.
             var saved = await FindSavedAttemptAsync(user);
-            return saved is null ? (null, RetryMessage) : (saved, null);
+            return saved is null ? (null, retryMessage) : (saved, null);
         }
     }
 

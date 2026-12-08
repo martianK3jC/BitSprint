@@ -30,7 +30,7 @@
 <div class="auth-form-row">
     <div class="auth-form-card">
         <StatusMessage Message="@Message" />
-        @if (!string.IsNullOrEmpty(Message) && Message.Contains("Resend email confirmation", StringComparison.Ordinal))
+        @if (!Input.UsernamePasswordOnly && !string.IsNullOrEmpty(Message) && Message.Contains("Resend email confirmation", StringComparison.Ordinal))
         {
             <p class="mb-3"><a href="Account/ResendEmailConfirmation">Resend email confirmation</a></p>
         }
@@ -135,7 +135,9 @@
         var (user, message) = await Registration.CreateAsync(Input.Email, Input.UserName, Input.Password);
         if (user is null)
         {
-            Message = message;
+            Message = Input.UsernamePasswordOnly && message is not null && !message.StartsWith("Error", StringComparison.Ordinal)
+                ? $"Error: {message}"
+                : message;
             return;
         }
 
