@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Threading.RateLimiting;
+using BitSprint.Components.Information;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http.Features;
@@ -42,8 +43,21 @@ internal sealed class CandidateAccessGate(
             return;
         }
 
+        var publicRead = PublicInformation.IsReadRequest(context);
+        if (publicRead && context.Request.Path.Value is "/privacy" or "/terms")
+        {
+            await next();
+            return;
+        }
+
         if (!HasAccess(context.Request))
         {
+            if (publicRead && context.Request.Path.Value == "/")
+            {
+                await PublicInformation.Render(context, "/").ExecuteAsync(context);
+                return;
+            }
+
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             context.Response.Headers.CacheControl = "no-store";
             return;

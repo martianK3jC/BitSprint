@@ -29,11 +29,10 @@ internal sealed class DisabledGmailTransportHandler : HttpMessageHandler
         throw new InvalidOperationException("Production email delivery is disabled pending independent review and explicit transport activation approval.");
 }
 
-// The real primary handler remains unregistered until the independent review gate passes.
 internal static class GmailTransportPolicy
 {
-    // Both disabled and eventual approved real transports use this same client pipeline.
-    internal static IHttpClientBuilder ConfigureClient(IHttpClientBuilder client, Func<HttpMessageHandler> primaryFactory) =>
+    // Both primary handlers use the same outbound destination guard and logging policy.
+    internal static IHttpClientBuilder ConfigureClient(IHttpClientBuilder client, Func<IServiceProvider, HttpMessageHandler> primaryFactory) =>
         client.RemoveAllLoggers()
             .ConfigurePrimaryHttpMessageHandler(primaryFactory)
             .AddHttpMessageHandler(() => new DestinationGuard());
@@ -426,6 +425,11 @@ internal sealed class GmailEmailSender : IEmailSender<ApplicationUser>, IDisposa
                     accessTokenRefreshAfter = refreshAfter;
                     consecutiveRefreshBackoffs = 0;
                     refreshPausedUntil = DateTimeOffset.MinValue;
+                }
+
+                if (accountPolicy.CandidateGmailEnabled)
+                {
+                    logger.LogInformation("Gmail OAuth token refreshed. Provider lifetime: {LifetimeSeconds} seconds.", expiresInSeconds);
                 }
 
                 return newToken;

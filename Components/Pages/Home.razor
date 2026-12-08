@@ -1,6 +1,8 @@
 ﻿@page "/"
+@using BitSprint.Components.Information
 
 <PageTitle>BitSprint — Student Work &amp; Milestone Tracker</PageTitle>
+<HeadContent><SiteVerificationTag /></HeadContent>
 
 <MudPaper Elevation="0" Outlined="true" Class="pa-6 pa-sm-8 mb-6">
     <MudStack Spacing="4">
@@ -61,3 +63,8 @@
         </MudPaper>
     </MudItem>
 </MudGrid>
+
+<nav aria-label="Site policies" class="mt-6 d-flex gap-4">
+    <a href="/privacy" data-enhance-nav="false">Privacy Policy</a>
+    <a href="/terms" data-enhance-nav="false">Terms of Service</a>
+</nav>

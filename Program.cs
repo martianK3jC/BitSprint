@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using BitSprint.Components;
 using BitSprint.Components.Account;
+using BitSprint.Components.Information;
 using BitSprint.Data;
 using BitSprint.Services;
 using MudBlazor.Services;
@@ -57,7 +58,9 @@ else if (builder.Environment.IsProduction())
 {
     GmailTransportPolicy.ConfigureClient(
         builder.Services.AddHttpClient(GmailEmailSender.HttpClientName),
-        () => new DisabledGmailTransportHandler());
+        services => services.GetRequiredService<ProductionAccountPolicy>().CandidateGmailEnabled
+            ? GmailTransportPolicy.CreatePrimaryHandler()
+            : new DisabledGmailTransportHandler());
     builder.Services.AddSingleton<IEmailSender<ApplicationUser>, GmailEmailSender>();
 }
 else
@@ -186,6 +189,8 @@ app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages:
 app.UseRouting();
 
 app.MapStaticAssets();
+app.MapMethods("/privacy", [HttpMethods.Get, HttpMethods.Head], (HttpContext context) => PublicInformation.Render(context, "/privacy"));
+app.MapMethods("/terms", [HttpMethods.Get, HttpMethods.Head], (HttpContext context) => PublicInformation.Render(context, "/terms"));
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

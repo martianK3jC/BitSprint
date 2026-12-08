@@ -59,6 +59,83 @@ public sealed class ProductionSecurityOfflineTests
         Assert.Equal(HttpStatusCode.Forbidden, negotiate.StatusCode);
     }
 
+    [Theory]
+    [InlineData("/", "Student Work &amp; Milestone Tracker")]
+    [InlineData("/privacy", "Privacy Policy")]
+    [InlineData("/terms", "Terms of Service")]
+    public async Task PublicInformationAllowsAnonymousReadRequests(string path, string title)
+    {
+        await using var app = new OfflineApp(securitySettings: CandidateSettings());
+        using var client = Client(app);
+        using var response = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Contains(title, body);
+        Assert.Contains("href=\"/privacy\"", body);
+        Assert.Contains("href=\"/terms\"", body);
+        Assert.DoesNotContain("_framework/", body);
+        Assert.DoesNotContain("/Account/Register", body);
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+
+        using var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, path));
+        Assert.Equal(HttpStatusCode.OK, head.StatusCode);
+    }
+
+    [Fact]
+    public async Task PublicInformationExposesOnlyTheConfiguredVerificationTagOnTheHomePage()
+    {
+        var settings = CandidateSettings();
+        settings["PublicInformation:GoogleSiteVerification"] = "synthetic-verification-value";
+        await using var app = new OfflineApp(securitySettings: settings);
+        using var client = Client(app);
+        var home = await client.GetStringAsync("/");
+        var privacy = await client.GetStringAsync("/privacy");
+        Assert.Matches("<head>[\\s\\S]*<meta name=\"google-site-verification\" content=\"synthetic-verification-value\"[^>]*>[\\s\\S]*</head>", home);
+        Assert.DoesNotContain("google-site-verification", privacy);
+    }
+
+    [Fact]
+    public async Task PublicInformationDoesNotOpenProtectedPathsOrAllowWritesAndUpgrades()
+    {
+        await using var app = new OfflineApp(securitySettings: CandidateSettings());
+        using var client = Client(app);
+        foreach (var path in new[] { "/Account/Login", "/Account/Register", "/Account/Manage", "/app", "/_blazor", "/_framework/blazor.web.js", "/privacy/extra", "/terms/extra" })
+        {
+            using var denied = await client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        }
+
+        foreach (var path in new[] { "/", "/privacy", "/terms", "/Account/Login", "/Account/Register", "/_blazor/negotiate?negotiateVersion=1" })
+        {
+            using var denied = await client.PostAsync(path, new FormUrlEncodedContent([]));
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        }
+
+        foreach (var path in new[] { "/_blazor", "/privacy" })
+        {
+            using var upgrade = new HttpRequestMessage(HttpMethod.Get, path);
+            upgrade.Headers.Add("Connection", "Upgrade");
+            upgrade.Headers.Add("Upgrade", "websocket");
+            using var denied = await client.SendAsync(upgrade);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task PublicInformationDoesNotBypassTheProductionHostOrSchemeChecks()
+    {
+        await using var app = new OfflineApp(securitySettings: CandidateSettings());
+        using var untrustedHttp = Client(app, "http://localhost");
+        using var wrongHost = Client(app, "https://wrong.example.invalid");
+        foreach (var path in new[] { "/", "/privacy", "/terms" })
+        {
+            using var http = await untrustedHttp.GetAsync(path);
+            using var host = await wrongHost.GetAsync(path);
+            Assert.Equal(HttpStatusCode.BadRequest, http.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, host.StatusCode);
+        }
+    }
+
     [OfflineFirefoxFact]
     public async Task FirefoxAdmitsSameOriginTesterAndRejectsInvalidOrCrossOriginPosts()
     {

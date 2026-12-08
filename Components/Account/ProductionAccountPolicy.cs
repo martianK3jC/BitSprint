@@ -12,6 +12,7 @@ internal sealed class ProductionAccountPolicy
     {
         IsProduction = environment.IsProduction();
         CandidateEnabled = IsProduction && configuration.GetValue<bool>("CandidateAccess:Enabled");
+        CandidateGmailEnabled = CandidateEnabled && configuration.GetValue<bool>("Gmail:CandidateTransportEnabled");
         if (!IsProduction)
         {
             return;
@@ -72,6 +73,7 @@ internal sealed class ProductionAccountPolicy
 
     public bool IsProduction { get; }
     public bool CandidateEnabled { get; }
+    public bool CandidateGmailEnabled { get; }
     public string HttpsMode { get; } = "Direct";
     public List<IPAddress> TrustedProxies { get; } = [];
     public byte[] CandidateSecretDigest { get; } = [];

@@ -1,0 +1,103 @@
+@using Microsoft.AspNetCore.Http.HttpResults
+@using Microsoft.Net.Http.Headers
+
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@Title · BitSprint</title>
+    @if (DocumentPath == "/")
+    {
+        <SiteVerificationTag />
+    }
+    <style>
+        :root {
+            color-scheme: light;
+            font-family: Inter, Roboto, system-ui, sans-serif;
+            color: #0f172a;
+            background: #f8fafc;
+        }
+
+        body { margin: 0; line-height: 1.6; }
+        header { background: #1e3a8a; color: white; }
+        header a { color: inherit; }
+        .bar, main { max-width: 48rem; margin: 0 auto; padding: 1rem clamp(1rem, 5vw, 2rem); }
+        .bar, nav { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem 1.25rem; }
+        .bar { justify-content: space-between; }
+        .brand { font-weight: 750; font-size: 1.25rem; text-decoration: none; }
+        main { padding-block: clamp(2rem, 7vw, 4rem); }
+        article { border: 1px solid #dbe3ef; border-radius: .75rem; background: white; padding: clamp(1.25rem, 5vw, 2rem); }
+        h1, h2 { line-height: 1.2; }
+        h1 { margin-top: 0; font-size: clamp(1.9rem, 5vw, 2.75rem); }
+        h2 { margin-top: 1.75rem; font-size: 1.25rem; }
+        p:last-child { margin-bottom: 0; }
+        a { color: #1e3a8a; text-underline-offset: .2em; }
+        a:focus-visible { outline: 2px solid currentColor; outline-offset: .25rem; }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="bar">
+            <a class="brand" href="/">BitSprint</a>
+            <nav aria-label="Site policies">
+                <a href="/privacy">Privacy Policy</a>
+                <a href="/terms">Terms of Service</a>
+            </nav>
+        </div>
+    </header>
+    <main>
+        <article>
+            <h1>@Title</h1>
+            @switch (DocumentPath)
+            {
+                case "/privacy":
+                    <h2>What BitSprint stores</h2>
+                    <p>BitSprint stores your email address, permanent username, account status and authentication records. These can include a password hash, passkey credentials and two-factor authentication settings. Your private workspace stores the projects, assignments, tasks, milestones, descriptions and deadlines you enter.</p>
+                    <p>Render hosts the application. Supabase PostgreSQL stores accounts and workspaces and holds encrypted server keys that protect session cookies and account links. BitSprint uses cookies for tester admission, sign-in and form security. Hosting and application logs can contain request and operational details for security and troubleshooting.</p>
+                    <h2>How BitSprint uses Gmail</h2>
+                    <p>When account email is enabled, the BitSprint operator authorizes a dedicated Gmail sender using the send-only <code>gmail.send</code> scope. BitSprint sends confirmation, password reset and email-change messages through Gmail. Google receives the sender, recipient and message content needed for delivery. Recipients do not grant BitSprint access to their Google accounts. BitSprint does not read inboxes or import contacts, and does not sell Google user data or use it for advertising.</p>
+                    <p>The operator's refresh credential is stored in private server configuration. Short-lived access tokens are held in server memory. BitSprint does not archive sent message bodies in its application database. Copies may remain with Gmail or in recipients' mailboxes under their respective retention settings. BitSprint's use of information received from Google Workspace APIs follows the <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy">Google Workspace API User Data Policy</a>, including its Limited Use requirements.</p>
+                    <h2>Retention, access and deletion</h2>
+                    <p>BitSprint keeps account and workspace records while you maintain your account or until you delete those records. You can delete workspace entries in the app. To close an account, delete its remaining projects and assignments first, then use Account → Personal Data to delete the account. That page also offers an account data download. Copies in provider logs, backups or mailboxes may remain after deletion from the active database.</p>
+                    <p>For privacy questions or help accessing or deleting data, contact the BitSprint maintainer through your tester invitation channel or <a href="https://github.com/martianK3jC/BitSprint/issues">request private follow-up on BitSprint's GitHub issue tracker</a>. GitHub issues are public. Keep account details, credentials and account links out of your post.</p>
+                    break;
+                case "/terms":
+                    <p>BitSprint helps you organize coursework and projects. Use only accounts you are authorized to access. Keep your credentials and tester access code private, respect other users' data, and use the service lawfully.</p>
+                    <h2>Your workspace</h2>
+                    <p>You retain ownership of the content you enter. BitSprint stores and processes it to provide your workspace. Enter only content you have permission to use. Review the <a href="/privacy">Privacy Policy</a> for data handling and how to delete your account.</p>
+                    <h2>Availability and support</h2>
+                    <p>During restricted testing, only authorized testers can access accounts. The service may be unavailable during maintenance or provider interruptions. For support, use your tester invitation channel or the <a href="https://github.com/martianK3jC/BitSprint/issues">BitSprint issue tracker</a>. Keep personal account information out of public issues.</p>
+                    break;
+                default:
+                    <p>BitSprint helps students organize coursework and projects in a private workspace. Break projects and assignments into tasks and milestones, keep track of deadlines, and return to saved work across devices.</p>
+                    <p>Account and workspace access is currently limited to authorized testers.</p>
+                    break;
+            }
+        </article>
+    </main>
+</body>
+</html>
+
+@code {
+    [Parameter] public string DocumentPath { get; set; } = "/";
+
+    private string Title => DocumentPath switch
+    {
+        "/privacy" => "Privacy Policy",
+        "/terms" => "Terms of Service",
+        _ => "Student Work & Milestone Tracker"
+    };
+
+    internal static bool IsReadRequest(HttpContext context) =>
+        (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+        && !context.WebSockets.IsWebSocketRequest
+        && !context.Request.Headers.ContainsKey(HeaderNames.Upgrade);
+
+    internal static IResult Render(HttpContext context, string documentPath)
+    {
+        context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        return new RazorComponentResult<PublicInformation>(new { DocumentPath = documentPath });
+    }
+}

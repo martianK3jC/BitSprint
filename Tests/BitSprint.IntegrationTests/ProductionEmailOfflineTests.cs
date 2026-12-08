@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using BitSprint.Components.Account;
 using BitSprint.Data;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.AspNetCore.Hosting;
@@ -127,6 +128,52 @@ public sealed class ProductionEmailOfflineTests
         Assert.Equal("DisabledGmailTransportHandler", guard.InnerHandler.GetType().Name);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void CandidateTransportRequiresBothSettings(bool candidate, bool enabled)
+    {
+        using var app = new EmailHost(Environments.Production, candidate: candidate,
+            overrideValue: ("Gmail:CandidateTransportEnabled", enabled.ToString()));
+        using var chain = app.Services.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("Gmail");
+        var primary = FindDestinationGuard(chain).InnerHandler;
+        if (candidate && enabled)
+        {
+            var handler = Assert.IsType<HttpClientHandler>(primary);
+            Assert.False(handler.AllowAutoRedirect);
+            Assert.False(handler.UseProxy);
+            Assert.Null(handler.ServerCertificateCustomValidationCallback);
+        }
+        else
+        {
+            Assert.IsType<DisabledGmailTransportHandler>(primary);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CandidateTransportLogsOnlyTheSuccessfulRefreshLifetime(bool enabled)
+    {
+        using var app = new EmailHost(Environments.Production, offlineTransport: true, candidate: true,
+            overrideValue: ("Gmail:CandidateTransportEnabled", enabled.ToString()));
+        var sender = app.Services.GetRequiredService<IEmailSender<ApplicationUser>>();
+        await SendAsync(sender);
+        await SendAsync(sender);
+        var events = app.Logs.Lines.Where(line => line.Contains("Gmail OAuth token refreshed", StringComparison.Ordinal)).ToArray();
+        if (enabled)
+        {
+            Assert.Equal("BitSprint.Components.Account.GmailEmailSender Information Gmail OAuth token refreshed. Provider lifetime: 3600 seconds. ",
+                Assert.Single(events));
+        }
+        else
+        {
+            Assert.Empty(events);
+        }
+    }
+
     [Fact]
     public void ReviewBatch3_RealPrimaryUsesSharedClientCompositionWithoutNetwork()
     {
@@ -141,7 +188,7 @@ public sealed class ProductionEmailOfflineTests
         // Isolated service collection, never the application's live client. Do not send a request.
         var services = new ServiceCollection();
         services.AddLogging();
-        Func<HttpMessageHandler> primary = () => Assert.IsType<HttpClientHandler>(createPrimary.Invoke(null, null));
+        Func<IServiceProvider, HttpMessageHandler> primary = _ => Assert.IsType<HttpClientHandler>(createPrimary.Invoke(null, null));
         configure.Invoke(null, new object[] { services.AddHttpClient("Gmail"), primary });
         using var root = services.BuildServiceProvider();
         using var chain = root.GetRequiredService<IHttpMessageHandlerFactory>().CreateHandler("Gmail");
@@ -1178,7 +1225,7 @@ public sealed class ProductionEmailOfflineTests
             "https://bitsprint.example.invalid/Account/ConfirmEmail?userId=synthetic&amp;code=synthetic");
 
     private sealed class EmailHost(string environment, bool offlineTransport = false,
-        (string Key, string Value)? overrideValue = null, bool includeGmailConfig = true) : WebApplicationFactory<Program>
+        (string Key, string Value)? overrideValue = null, bool includeGmailConfig = true, bool candidate = false) : WebApplicationFactory<Program>
     {
         public FakeProvider Provider { get; } = new();
         public MutableClock Clock { get; } = new();
@@ -1208,10 +1255,23 @@ public sealed class ProductionEmailOfflineTests
                 {
                     settings[value.Key] = value.Value;
                 }
+                if (candidate)
+                {
+                    settings["CandidateAccess:Enabled"] = "true";
+                    settings["CandidateAccess:Secret"] = OfflineCandidateKeys.TesterSecret;
+                    settings["CandidateAccess:Recipients:0"] = "recipient@example.invalid";
+                }
                 config.AddInMemoryCollection(settings);
             });
             builder.ConfigureLogging(logging => logging.AddProvider(Logs));
-            builder.ConfigureTestServices(services => Descriptors = services.ToList());
+            builder.ConfigureTestServices(services =>
+            {
+                Descriptors = services.ToList();
+                if (candidate)
+                {
+                    OfflineCandidateKeys.Configure(services, new OfflineCandidateKeys.MemoryRepository());
+                }
+            });
             builder.ConfigureServices(services =>
             {
                 services.AddSingleton<TimeProvider>(Clock);

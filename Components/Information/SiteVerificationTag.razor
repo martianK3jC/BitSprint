@@ -1,0 +1,6 @@
+@inject IConfiguration Configuration
+
+@if (Configuration["PublicInformation:GoogleSiteVerification"] is { Length: > 0 } verification)
+{
+    <meta name="google-site-verification" content="@verification" />
+}
