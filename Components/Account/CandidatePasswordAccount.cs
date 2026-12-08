@@ -18,6 +18,13 @@ internal sealed class CandidatePasswordAccount(ProductionAccountPolicy policy, I
 
     internal static async Task<bool> ValidateFormAsync(IAntiforgery antiforgery, HttpContext context)
     {
+        if (context.RequestServices.GetRequiredService<ProductionAccountPolicy>().PublicPasswordEnabled
+            && !context.RequestServices.GetRequiredService<AccountEmailLinks>().IsApprovedOrigin(context.Request.Headers.Origin))
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return false;
+        }
+
         try
         {
             await antiforgery.ValidateRequestAsync(context);
@@ -32,7 +39,7 @@ internal sealed class CandidatePasswordAccount(ProductionAccountPolicy policy, I
 
     public Task<bool> IsConfirmedAsync(UserManager<ApplicationUser> manager, ApplicationUser user) =>
         IsTemporary(user.Email)
-            ? Task.FromResult(policy.CanUseCandidatePassword(accessor.HttpContext)
+            ? Task.FromResult(policy.CanUseUsernamePassword(accessor.HttpContext)
                 && accessor.HttpContext?.Features.Get<PasswordAttempt>()?.UserId == user.Id)
             : manager.IsEmailConfirmedAsync(user);
 
@@ -42,7 +49,9 @@ internal sealed class CandidatePasswordAccount(ProductionAccountPolicy policy, I
         context.Features.Set(new PasswordAttempt(user.Id));
         try
         {
-            return await manager.PasswordSignInAsync(user, password, rememberMe, lockoutOnFailure: IsTemporary(user.Email));
+            var policy = context.RequestServices.GetRequiredService<ProductionAccountPolicy>();
+            return await manager.PasswordSignInAsync(user, password, rememberMe,
+                lockoutOnFailure: policy.PublicPasswordEnabled || IsTemporary(user.Email));
         }
         finally
         {
@@ -56,7 +65,7 @@ internal sealed class CandidatePasswordAccount(ProductionAccountPolicy policy, I
         options.Events.OnValidatePrincipal = async context =>
         {
             if (IsTemporary(context.Principal?.FindFirstValue(ClaimTypes.Email))
-                && !context.HttpContext.RequestServices.GetRequiredService<ProductionAccountPolicy>().CandidatePasswordEnabled)
+                && !context.HttpContext.RequestServices.GetRequiredService<ProductionAccountPolicy>().UsernamePasswordEnabled)
             {
                 context.RejectPrincipal();
                 await context.HttpContext.SignOutAsync(IdentityConstants.ApplicationScheme);

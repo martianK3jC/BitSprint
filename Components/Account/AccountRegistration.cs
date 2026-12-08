@@ -26,7 +26,7 @@ internal sealed class AccountRegistration(
         }
 
         var user = new ApplicationUser { UserName = userName };
-        if (policy.CanUseCandidatePassword(context))
+        if (policy.CanUseUsernamePassword(context))
         {
             user.Email = user.Id + CandidatePasswordAccount.EmailSuffix;
         }

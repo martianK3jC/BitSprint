@@ -141,7 +141,7 @@
             return;
         }
 
-        if (!AccountPolicy.CanRegister(HttpContext))
+        if (AccountPolicy.PublicPasswordEnabled || !AccountPolicy.CanRegister(HttpContext))
         {
             RedirectManager.RedirectTo("Account/Login");
             return;
@@ -163,7 +163,7 @@
             return;
         }
 
-        if (!AccountPolicy.CanRegister(HttpContext)
+        if (AccountPolicy.PublicPasswordEnabled || !AccountPolicy.CanRegister(HttpContext)
             || (AccountPolicy.CandidateEnabled && (!AccountEmailAddress.TryParseBareMailbox(Input.Email, out var mailbox)
                 || !AccountPolicy.CanDeliver(mailbox.Address))))
         {

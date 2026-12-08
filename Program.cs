@@ -73,6 +73,7 @@ builder.Services.AddHttpContextAccessor();
 if (builder.Environment.IsProduction())
 {
     builder.Services.AddSingleton<CandidateAccessGate>();
+    builder.Services.AddRateLimiter(PublicAccountRateLimit.Configure);
     builder.Services.AddScoped<IUserConfirmation<ApplicationUser>, CandidatePasswordAccount>();
     builder.Services.PostConfigure<CookieAuthenticationOptions>(IdentityConstants.ApplicationScheme, CandidatePasswordAccount.ConfigureCookie);
     foreach (var scheme in new[] { IdentityConstants.ApplicationScheme, IdentityConstants.ExternalScheme,
@@ -168,7 +169,7 @@ if (productionPolicy.IsProduction)
     {
         app.Use(app.Services.GetRequiredService<CandidateAccessGate>().InvokeAsync);
     }
-    else
+    else if (!productionPolicy.PublicPasswordEnabled)
     {
         app.Use(async (context, next) =>
         {
@@ -180,6 +181,11 @@ if (productionPolicy.IsProduction)
 
             await next();
         });
+    }
+
+    if (productionPolicy.PublicPasswordEnabled)
+    {
+        app.UseRateLimiter();
     }
 }
 else

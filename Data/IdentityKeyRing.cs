@@ -15,7 +15,9 @@ internal static class IdentityKeyRing
     {
         services.AddDataProtection();
         services.AddOptions<DataProtectionOptions>().Configure<ProductionAccountPolicy>((options, policy) =>
-            options.ApplicationDiscriminator = policy.CandidateEnabled ? "BitSprint.Production.Candidate" : "BitSprint.Production");
+            // Continue using the deployed key ring and cookie discriminator when opening the candidate to the public.
+            options.ApplicationDiscriminator = policy.CandidateEnabled || policy.PublicPasswordEnabled
+                ? "BitSprint.Production.Candidate" : "BitSprint.Production");
 
         var settings = configuration.GetSection("IdentityKeyRing");
         if (settings.Exists())
@@ -55,7 +57,7 @@ internal static class IdentityKeyRing
     public static void Validate(IServiceProvider services, ProductionAccountPolicy policy)
     {
         var options = services.GetRequiredService<IOptions<KeyManagementOptions>>().Value;
-        if (options.XmlRepository is null && !policy.CandidateEnabled && policy.HttpsMode == "Direct")
+        if (options.XmlRepository is null && !policy.CandidateEnabled && !policy.PublicPasswordEnabled && policy.HttpsMode == "Direct")
         {
             return;
         }

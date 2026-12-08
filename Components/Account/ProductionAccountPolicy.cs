@@ -14,6 +14,11 @@ internal sealed class ProductionAccountPolicy
         CandidateEnabled = IsProduction && configuration.GetValue<bool>("CandidateAccess:Enabled");
         CandidateGmailEnabled = CandidateEnabled && configuration.GetValue<bool>("Gmail:CandidateTransportEnabled");
         CandidatePasswordEnabled = CandidateEnabled && configuration.GetValue<bool>("CandidateAccess:UsernamePasswordOnly");
+        PublicPasswordEnabled = IsProduction && configuration.GetValue<bool>("ProductionAccounts:PublicUsernamePasswordEnabled");
+        if (PublicPasswordEnabled && CandidateEnabled)
+        {
+            throw new InvalidOperationException("Public username registration requires the candidate gate to be disabled.");
+        }
         if (CandidatePasswordEnabled && CandidateGmailEnabled)
         {
             throw new InvalidOperationException("Temporary username registration requires Gmail transport to be disabled.");
@@ -80,6 +85,7 @@ internal sealed class ProductionAccountPolicy
     public bool CandidateEnabled { get; }
     public bool CandidateGmailEnabled { get; }
     public bool CandidatePasswordEnabled { get; }
+    public bool PublicPasswordEnabled { get; }
     public string HttpsMode { get; } = "Direct";
     public List<IPAddress> TrustedProxies { get; } = [];
     public byte[] CandidateSecretDigest { get; } = [];
@@ -88,9 +94,11 @@ internal sealed class ProductionAccountPolicy
         !CandidatePasswordAccount.IsTemporary(mailbox)
         && (!CandidateEnabled || recipients.Contains(Normalizer.NormalizeEmail(mailbox)!));
 
-    public bool CanUseCandidatePassword(HttpContext? context) =>
-        CandidatePasswordEnabled && context?.Features.Get<CandidateAccessGate.Admission>() is not null;
+    public bool UsernamePasswordEnabled => PublicPasswordEnabled || CandidatePasswordEnabled;
+
+    public bool CanUseUsernamePassword(HttpContext? context) =>
+        PublicPasswordEnabled || (CandidatePasswordEnabled && context?.Features.Get<CandidateAccessGate.Admission>() is not null);
 
     public bool CanRegister(HttpContext? context) =>
-        !IsProduction || (CandidateEnabled && context?.Features.Get<CandidateAccessGate.Admission>() is not null);
+        !IsProduction || PublicPasswordEnabled || (CandidateEnabled && context?.Features.Get<CandidateAccessGate.Admission>() is not null);
 }

@@ -108,7 +108,7 @@
     protected override void OnInitialized()
     {
         Input ??= new();
-        Input.UsernamePasswordOnly = AccountPolicy.CanUseCandidatePassword(HttpContext);
+        Input.UsernamePasswordOnly = AccountPolicy.CanUseUsernamePassword(HttpContext);
         if (Input.UsernamePasswordOnly)
         {
             formToken = Antiforgery.GetAndStoreTokens(HttpContext);

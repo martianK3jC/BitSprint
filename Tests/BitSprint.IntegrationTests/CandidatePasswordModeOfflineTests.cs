@@ -177,12 +177,87 @@ public sealed class CandidatePasswordModeOfflineTests
         Assert.Contains("requires Gmail transport to be disabled", error.Message);
     }
 
+    [Fact]
+    public async Task PublicModeRegistersVisitorsAndPreservesTemporaryAccountAccess()
+    {
+        await using var store = await Store.CreateAsync();
+        var sender = new OfflineEmailSender(sendSucceeds: true);
+        var keys = new OfflineCandidateKeys.MemoryRepository();
+        await using var candidate = CreateApp(store, sender, keys);
+        using (var tester = Client(candidate))
+        {
+            await Admit(tester);
+            using var created = await Submit(tester, Register, Registration("PreviousTester"));
+            Assert.Equal(HttpStatusCode.Redirect, created.StatusCode);
+        }
+        string previousId;
+        await using (var db = store.CreateDbContext())
+        {
+            previousId = (await db.Users.SingleAsync()).Id;
+        }
+        var work = new WorkItemService(store, new TestClock(), NullLogger<WorkItemService>.Instance);
+        Assert.True((await work.CreateAsync(previousId, new WorkItemInput("Retained private project", WorkItemType.Project, null, null))).Succeeded);
+
+        await using var launch = CreateApp(store, sender, keys, publicMode: true);
+        using var visitor = Client(launch);
+        var home = await visitor.GetStringAsync("/");
+        Assert.Contains("href=\"/Account/Login\"", home);
+        Assert.Contains("href=\"/Account/Register\"", home);
+        var form = await visitor.GetStringAsync(Register);
+        Assert.DoesNotContain("name=\"Input.Email\"", form);
+        Assert.Contains("name=\"Input.UserName\"", form);
+        using var forged = await visitor.PostAsync(Register, new FormUrlEncodedContent(Registration("ForgedPublic")));
+        Assert.Equal(HttpStatusCode.Forbidden, forged.StatusCode);
+        using var crossOrigin = await Submit(visitor, Register, Registration("CrossOriginPublic"), "https://foreign.example.invalid");
+        Assert.Equal(HttpStatusCode.Forbidden, crossOrigin.StatusCode);
+        using var registered = await Submit(visitor, Register, Registration("OrdinaryVisitor"));
+        Assert.Equal(HttpStatusCode.Redirect, registered.StatusCode);
+        using var signedIn = await SignIn(visitor, "OrdinaryVisitor");
+        Assert.Equal(HttpStatusCode.Redirect, signedIn.StatusCode);
+        Assert.DoesNotContain("Retained private project", await visitor.GetStringAsync("/app/work-items"));
+
+        using var returning = Client(launch);
+        using var reauthenticated = await SignIn(returning, "PreviousTester");
+        Assert.Equal(HttpStatusCode.Redirect, reauthenticated.StatusCode);
+        Assert.Contains("Retained private project", await returning.GetStringAsync("/app/work-items"));
+        await using var check = store.CreateDbContext();
+        Assert.Equal(2, await check.Users.CountAsync());
+        Assert.Equal(previousId, (await check.Users.SingleAsync(user => user.UserName == "PreviousTester")).Id);
+        Assert.Equal(0, sender.Attempts);
+        Assert.Equal(0, sender.ResetAttempts);
+    }
+
+    [Theory]
+    [InlineData("/account/REGISTER/", 20)]
+    [InlineData("/Account/Login", 60)]
+    public async Task PublicPasswordPostsAreRateLimitedBeforeAccountWork(string path, int permitLimit)
+    {
+        await using var store = await Store.CreateAsync();
+        var sender = new OfflineEmailSender(sendSucceeds: true);
+        await using var launch = CreateApp(store, sender, new OfflineCandidateKeys.MemoryRepository(), publicMode: true);
+        using var visitor = Client(launch);
+        for (var attempt = 0; attempt < permitLimit; attempt++)
+        {
+            var fields = path.Contains("register", StringComparison.OrdinalIgnoreCase)
+                ? Registration("ForgedPublic") : PasswordForm("Input.UserName", "UnknownPublic");
+            using var rejected = await visitor.PostAsync(path, new FormUrlEncodedContent(fields));
+            Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
+        }
+
+        using var limited = await visitor.PostAsync(path, new FormUrlEncodedContent([]));
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.NotNull(limited.Headers.RetryAfter?.Delta);
+        await using var db = store.CreateDbContext();
+        Assert.Empty(db.Users);
+    }
+
     private static WebApplicationFactory<Program> CreateApp(Store store, OfflineEmailSender sender,
-        OfflineCandidateKeys.MemoryRepository keys, bool enabled = true) => new OfflineApp(sender: sender,
+        OfflineCandidateKeys.MemoryRepository keys, bool enabled = true, bool publicMode = false) => new OfflineApp(sender: sender,
         securitySettings: new Dictionary<string, string?>
         {
-            ["CandidateAccess:Enabled"] = "true",
+            ["CandidateAccess:Enabled"] = publicMode ? "false" : "true",
             ["CandidateAccess:UsernamePasswordOnly"] = enabled ? "true" : "false",
+            ["ProductionAccounts:PublicUsernamePasswordEnabled"] = publicMode ? "true" : "false",
             ["CandidateAccess:Secret"] = OfflineCandidateKeys.TesterSecret,
             ["CandidateAccess:Recipients:0"] = "verified@example.invalid"
         }).WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
@@ -193,7 +268,14 @@ public sealed class CandidatePasswordModeOfflineTests
             services.AddSingleton<IDbContextFactory<PostgresIdentityDbContext>>(store);
             services.RemoveAll<IUserStore<ApplicationUser>>();
             services.AddIdentityCore<ApplicationUser>().AddEntityFrameworkStores<PostgresIdentityDbContext>();
-            services.PostConfigure<KeyManagementOptions>(options => options.XmlRepository = keys);
+            if (publicMode)
+            {
+                OfflineCandidateKeys.Configure(services, keys);
+            }
+            else
+            {
+                services.PostConfigure<KeyManagementOptions>(options => options.XmlRepository = keys);
+            }
         }));
 
     private static HttpClient Client(WebApplicationFactory<Program> app) =>
@@ -223,7 +305,7 @@ public sealed class CandidatePasswordModeOfflineTests
     private static Task<HttpResponseMessage> SignIn(HttpClient client, string userName, string password = Password) =>
         Submit(client, Login, PasswordForm("Input.UserName", userName, password));
 
-    private static async Task<HttpResponseMessage> Submit(HttpClient client, string path, Dictionary<string, string> fields)
+    private static async Task<HttpResponseMessage> Submit(HttpClient client, string path, Dictionary<string, string> fields, string? origin = null)
     {
         var html = await client.GetStringAsync(path);
         var token = Regex.Match(html, "name=\"__RequestVerificationToken\"[^>]*value=\"([^\"]+)\"");
@@ -232,7 +314,7 @@ public sealed class CandidatePasswordModeOfflineTests
             fields["__RequestVerificationToken"] = WebUtility.HtmlDecode(token.Groups[1].Value);
         }
         using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new FormUrlEncodedContent(fields) };
-        request.Headers.Add("Origin", Origin.GetLeftPart(UriPartial.Authority));
+        request.Headers.Add("Origin", origin ?? Origin.GetLeftPart(UriPartial.Authority));
         request.Headers.Add("Sec-Fetch-Site", "same-origin");
         return await client.SendAsync(request);
     }
