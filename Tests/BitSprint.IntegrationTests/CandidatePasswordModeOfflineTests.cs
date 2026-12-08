@@ -232,6 +232,29 @@ public sealed class CandidatePasswordModeOfflineTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UsernamePasswordModeHidesUnusedAccountNavigation(bool publicMode)
+    {
+        await using var store = await Store.CreateAsync();
+        var sender = new OfflineEmailSender(sendSucceeds: true);
+        await using var app = CreateApp(store, sender, new OfflineCandidateKeys.MemoryRepository(), publicMode: publicMode);
+        using var visitor = Client(app);
+        if (!publicMode)
+            await Admit(visitor);
+        using var registered = await Submit(visitor, Register, Registration("NavigationStudent"));
+        await AssertRegisteredSession(visitor, registered);
+        var profile = await visitor.GetStringAsync("/Account/Manage");
+        Assert.Contains("href=\"Account/Manage/ChangePassword\"", profile);
+        Assert.Contains("href=\"Account/Manage/PersonalData\"", profile);
+        Assert.DoesNotContain("href=\"Account/Manage/Email\"", profile);
+        Assert.DoesNotContain("href=\"Account/Manage/TwoFactorAuthentication\"", profile);
+        Assert.DoesNotContain("href=\"Account/Manage/Passkeys\"", profile);
+        Assert.DoesNotContain("href=\"Account/Manage/ExternalLogins\"", profile);
+        Assert.Equal(0, sender.Attempts);
+    }
+
+    [Theory]
     [InlineData("/account/REGISTER/", 20)]
     [InlineData("/Account/Login", 60)]
     public async Task PublicPasswordPostsAreRateLimitedBeforeAccountWork(string path, int permitLimit)

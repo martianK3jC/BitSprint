@@ -2,29 +2,39 @@
 @using BitSprint.Data
 
 @inject SignInManager<ApplicationUser> SignInManager
+@inject ProductionAccountPolicy AccountPolicy
 
 <ul class="nav nav-pills flex-column">
     <li class="nav-item">
         <NavLink class="nav-link" href="Account/Manage" Match="NavLinkMatch.All">Profile</NavLink>
     </li>
-    <li class="nav-item">
-        <NavLink class="nav-link" href="Account/Manage/Email">Email</NavLink>
-    </li>
+    @if (!AccountPolicy.UsernamePasswordEnabled)
+    {
+        <li class="nav-item">
+            <NavLink class="nav-link" href="Account/Manage/Email">Email</NavLink>
+        </li>
+    }
     <li class="nav-item">
         <NavLink class="nav-link" href="Account/Manage/ChangePassword">Password</NavLink>
     </li>
-    @if (hasExternalLogins)
+    @if (!AccountPolicy.UsernamePasswordEnabled && hasExternalLogins)
     {
         <li class="nav-item">
             <NavLink class="nav-link" href="Account/Manage/ExternalLogins">External logins</NavLink>
         </li>
     }
-    <li class="nav-item">
-        <NavLink class="nav-link" href="Account/Manage/TwoFactorAuthentication">Two-factor authentication</NavLink>
-    </li>
-    <li class="nav-item">
-        <NavLink class="nav-link" href="Account/Manage/Passkeys">Passkeys</NavLink>
-    </li>
+    @if (!AccountPolicy.UsernamePasswordEnabled)
+    {
+        <li class="nav-item">
+            <NavLink class="nav-link" href="Account/Manage/TwoFactorAuthentication">Two-factor authentication</NavLink>
+        </li>
+    }
+    @if (!AccountPolicy.UsernamePasswordEnabled)
+    {
+        <li class="nav-item">
+            <NavLink class="nav-link" href="Account/Manage/Passkeys">Passkeys</NavLink>
+        </li>
+    }
     <li class="nav-item">
         <NavLink class="nav-link" href="Account/Manage/PersonalData">Personal data</NavLink>
     </li>
