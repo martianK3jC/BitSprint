@@ -89,7 +89,12 @@ public sealed class ConfirmationSendCooldownTests
                 new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:BitSprintPostgres"] =
-                        $"Host=offline.invalid;Database=offline;Username=offline;Password={Guid.NewGuid():N};SSL Mode=VerifyFull"
+                        $"Host=offline.invalid;Database=offline;Username=offline;Password={Guid.NewGuid():N};SSL Mode=VerifyFull",
+                    ["AccountEmail:PublicOrigin"] = "https://bitsprint.example.invalid",
+                    ["Gmail:SenderAddress"] = "sender@example.invalid",
+                    ["Gmail:ClientId"] = "synthetic-client",
+                    ["Gmail:ClientSecret"] = "synthetic-secret",
+                    ["Gmail:RefreshToken"] = "synthetic-refresh"
                 }));
             builder.ConfigureTestServices(services =>
             {

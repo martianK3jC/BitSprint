@@ -10,6 +10,7 @@
 @inject UserManager<ApplicationUser> UserManager
 @inject IEmailSender<ApplicationUser> EmailSender
 @inject NavigationManager NavigationManager
+@inject AccountEmailLinks EmailLinks
 @inject IdentityRedirectManager RedirectManager
 @inject ConfirmationSendCooldown ConfirmationCooldown
 
@@ -134,9 +135,7 @@
             var userId = await UserManager.GetUserIdAsync(user);
             var token = await UserManager.GenerateChangeEmailTokenAsync(user, destination!);
             var code = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token));
-            callbackUrl = NavigationManager.GetUriWithQueryParameters(
-                NavigationManager.ToAbsoluteUri("Account/ConfirmEmailChange").AbsoluteUri,
-                new Dictionary<string, object?> { ["userId"] = userId, ["email"] = destination, ["code"] = code });
+            callbackUrl = EmailLinks.EmailChangeLink(NavigationManager, userId, destination!, code);
         }
         catch (Npgsql.NpgsqlException)
         {
@@ -176,9 +175,7 @@
             var userId = await UserManager.GetUserIdAsync(user);
             var token = await UserManager.GenerateEmailConfirmationTokenAsync(user);
             var code = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token));
-            callbackUrl = NavigationManager.GetUriWithQueryParameters(
-                NavigationManager.ToAbsoluteUri("Account/ConfirmEmail").AbsoluteUri,
-                new Dictionary<string, object?> { ["userId"] = userId, ["code"] = code });
+            callbackUrl = EmailLinks.ConfirmationLink(NavigationManager, userId, code);
         }
         catch (Npgsql.NpgsqlException)
         {

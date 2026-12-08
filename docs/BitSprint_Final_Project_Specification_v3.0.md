@@ -483,6 +483,7 @@ BitSprint/
 | Is drag-and-drop required for course MVP? | No; status-changing controls required, drag-and-drop stretch |
 | Are all five extras accepted? | Yes as **stretch goals**, not mandatory for Dec 11 |
 | Must hosting remain free? | Yes; use free-tier services only, no paid add-ons |
+| Which provider supplies production account email? | Approved December 8, 2026. Feature 007 uses Gmail API over HTTPS with OAuth on Render Free. Keep Mailpit for Development. Complete controlled real-inbox acceptance before deploying the release from main. |
 | Does public access happen automatically on Dec 11? | No; security and email/account-recovery gates must pass first |
 | Should the repo be reinitialized? | No; preserve the existing Blazor + Identity project and Git history |
 

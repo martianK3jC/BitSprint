@@ -7,7 +7,9 @@ namespace BitSprint.Components.Account;
 
 internal sealed class AccountRegistration(
     UserManager<ApplicationUser> users,
-    IServiceScopeFactory scopeFactory)
+    IServiceScopeFactory scopeFactory,
+    ProductionAccountPolicy policy,
+    IHttpContextAccessor contextAccessor)
 {
     private const string ConflictMessage =
         "Could not register with those details. If you already registered, you can resend your confirmation email.";
@@ -20,6 +22,11 @@ internal sealed class AccountRegistration(
         if (!AccountEmailAddress.TryParseBareMailbox(email, out var mailbox))
         {
             return (null, "Error: Enter a valid email address without a display name or surrounding spaces.");
+        }
+
+        if (!policy.CanRegister(contextAccessor.HttpContext) || !policy.CanDeliver(mailbox.Address))
+        {
+            return (null, ConflictMessage);
         }
 
         var user = new ApplicationUser { Email = mailbox.Address, UserName = userName };

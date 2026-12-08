@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using BitSprint.Data;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.WebUtilities;
@@ -12,7 +13,8 @@ internal sealed class AccountConfirmationService(
     UserManager<ApplicationUser> userManager,
     IEmailSender<ApplicationUser> emailSender,
     ConfirmationSendCooldown confirmationCooldown,
-    IDataProtectionProvider dataProtectionProvider)
+    IDataProtectionProvider dataProtectionProvider,
+    AccountEmailLinks accountEmailLinks)
 {
     private static readonly TimeSpan ResendTokenLifetime = TimeSpan.FromMinutes(30);
     private readonly ITimeLimitedDataProtector _resendProtector = dataProtectionProvider
@@ -42,7 +44,7 @@ internal sealed class AccountConfirmationService(
         }
     }
 
-    public async Task TrySendNeutralResendAsync(ApplicationUser? user, string confirmEmailBaseUri)
+    public async Task TrySendNeutralResendAsync(ApplicationUser? user, NavigationManager navigation)
     {
         if (user is null || user.EmailConfirmed || await userManager.GetEmailAsync(user) is not { Length: > 0 } storedEmail)
         {
@@ -52,9 +54,7 @@ internal sealed class AccountConfirmationService(
         var userId = await userManager.GetUserIdAsync(user);
         var code = await userManager.GenerateEmailConfirmationTokenAsync(user);
         code = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(code));
-        var callbackUrl = QueryHelpers.AddQueryString(
-            confirmEmailBaseUri,
-            new Dictionary<string, string?> { ["userId"] = userId, ["code"] = code });
+        var callbackUrl = accountEmailLinks.ConfirmationLink(navigation, userId, code);
 
         if (!confirmationCooldown.TryBeginAttempt(user))
         {

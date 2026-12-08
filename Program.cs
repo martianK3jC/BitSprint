@@ -1,3 +1,7 @@
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Components.Endpoints;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -45,7 +49,37 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
     .AddSignInManager()
     .AddDefaultTokenProviders();
 
-builder.Services.AddSingleton<IEmailSender<ApplicationUser>, MailpitEmailSender>();
+if (builder.Environment.IsDevelopment())
+{
+    builder.Services.AddSingleton<IEmailSender<ApplicationUser>, MailpitEmailSender>();
+}
+else if (builder.Environment.IsProduction())
+{
+    GmailTransportPolicy.ConfigureClient(
+        builder.Services.AddHttpClient(GmailEmailSender.HttpClientName),
+        () => new DisabledGmailTransportHandler());
+    builder.Services.AddSingleton<IEmailSender<ApplicationUser>, GmailEmailSender>();
+}
+else
+{
+    builder.Services.AddSingleton<IEmailSender<ApplicationUser>, DisabledAccountEmailSender>();
+}
+builder.Services.AddSingleton<AccountEmailLinks>();
+builder.Services.AddSingleton<ProductionAccountPolicy>();
+builder.Services.AddHttpContextAccessor();
+if (builder.Environment.IsProduction())
+{
+    builder.Services.AddSingleton<CandidateAccessGate>();
+    foreach (var scheme in new[] { IdentityConstants.ApplicationScheme, IdentityConstants.ExternalScheme,
+        IdentityConstants.TwoFactorRememberMeScheme, IdentityConstants.TwoFactorUserIdScheme })
+    {
+        builder.Services.Configure<CookieAuthenticationOptions>(scheme,
+            options => options.Cookie.SecurePolicy = CookieSecurePolicy.Always);
+    }
+    builder.Services.Configure<AntiforgeryOptions>(options => options.Cookie.SecurePolicy = CookieSecurePolicy.Always);
+    builder.Services.Configure<RazorComponentsServiceOptions>(options => options.TempDataCookie.SecurePolicy = CookieSecurePolicy.Always);
+    IdentityKeyRing.AddProductionIdentityKeyRing(builder.Services, builder.Configuration);
+}
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ConfirmationSendCooldown>();
 builder.Services.AddScoped<AccountConfirmationService>();
@@ -59,6 +93,62 @@ builder.Services.AddScoped<DashboardService>();
 var app = builder.Build();
 // Validate configuration before serving requests. Creating the data source opens no connections.
 _ = app.Services.GetRequiredService<NpgsqlDataSource>();
+_ = app.Services.GetRequiredService<IEmailSender<ApplicationUser>>();
+
+var accountEmailLinks = app.Services.GetRequiredService<AccountEmailLinks>();
+
+var productionPolicy = app.Services.GetRequiredService<ProductionAccountPolicy>();
+if (productionPolicy.IsProduction)
+{
+    IdentityKeyRing.Validate(app.Services, productionPolicy);
+
+    if (productionPolicy.HttpsMode == "TrustedProxy")
+    {
+        var forwarding = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedProto,
+            ForwardLimit = 1
+        };
+        forwarding.KnownProxies.Clear();
+        forwarding.KnownIPNetworks.Clear();
+        foreach (var proxy in productionPolicy.TrustedProxies)
+        {
+            forwarding.KnownProxies.Add(proxy);
+        }
+        app.UseForwardedHeaders(forwarding);
+    }
+
+    app.Use(async (context, next) =>
+    {
+        if (!accountEmailLinks.IsAllowedRequestHost(context.Request.Host))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        if (context.Request.Path.Equals("/healthz")
+            && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)))
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.StatusCode = StatusCodes.Status204NoContent;
+            return;
+        }
+
+        if (productionPolicy.HttpsMode == "EdgeOnly")
+        {
+            // This mode requires an independently verified HTTPS-only edge and no direct backend access.
+            context.Request.Scheme = "https";
+        }
+
+        if (!context.Request.IsHttps)
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        await next();
+    });
+}
 
 // Configure the HTTP request pipeline.
 app.UseExceptionHandler("/Error", createScopeForErrors: true);
@@ -67,8 +157,33 @@ if (!app.Environment.IsDevelopment())
     // The default HSTS value is 30 days. You may want to change this for production scenarios, see https://aka.ms/aspnetcore-hsts.
     app.UseHsts();
 }
+if (productionPolicy.IsProduction)
+{
+    if (productionPolicy.CandidateEnabled)
+    {
+        app.Use(app.Services.GetRequiredService<CandidateAccessGate>().InvokeAsync);
+    }
+    else
+    {
+        app.Use(async (context, next) =>
+        {
+            if (context.Request.Path.Value?.TrimEnd('/').Equals("/Account/Register", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            await next();
+        });
+    }
+}
+else
+{
+    app.UseHttpsRedirection();
+}
+
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
-app.UseHttpsRedirection();
+app.UseRouting();
 
 app.MapStaticAssets();
 app.MapRazorComponents<App>()

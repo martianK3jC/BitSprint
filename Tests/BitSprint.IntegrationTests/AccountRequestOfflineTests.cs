@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using System.Buffers.Text;
 using System.Collections.Concurrent;
 using System.Net;
@@ -1487,7 +1488,7 @@ public sealed class AccountRequestOfflineTests
         Assert.False(HasApplicationCookie(app, response));
     }
 
-    private static bool HasApplicationCookie(OfflineApp app, HttpResponseMessage response)
+    internal static bool HasApplicationCookie(OfflineApp app, HttpResponseMessage response)
     {
         var cookieName = app.Services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
             .Get(IdentityConstants.ApplicationScheme).Cookie.Name;
@@ -1881,12 +1882,72 @@ public sealed class AccountRequestOfflineTests
         return await client.SendAsync(request);
     }
 
-    private sealed class OfflineApp(
+    internal sealed class OfflineApp(
         OfflineEmailSender? sender = null,
         AccountFixture? account = null,
         TestClock? clock = null,
-        ILoggerProvider? loggerProvider = null) : WebApplicationFactory<Program>
+        ILoggerProvider? loggerProvider = null,
+        HttpMessageHandler? gmailTransport = null,
+        string publicOrigin = Origin,
+        IReadOnlyDictionary<string, string?>? securitySettings = null,
+        bool useOfflineKeyRing = true) : WebApplicationFactory<Program>
     {
+        // Existing account behavior tests run as admitted testers. T019 perimeter tests supply
+        // explicit settings and enter through the actual access form instead.
+        protected override void ConfigureClient(HttpClient client)
+        {
+            base.ConfigureClient(client);
+            if (securitySettings is null)
+            {
+                AdmitClient(client, Services);
+            }
+        }
+
+        internal static string AdmitClient(HttpClient client, IServiceProvider services)
+        {
+            var protector = services.GetRequiredService<IDataProtectionProvider>()
+                .CreateProtector(CandidateAccessGate.Purpose).ToTimeLimitedDataProtector();
+            var proof = protector.Protect(Convert.ToHexString(CandidateAccessGate.Digest(
+                OfflineCandidateKeys.TesterSecret)), TimeSpan.FromHours(1));
+            client.DefaultRequestHeaders.Add("Cookie", $"{CandidateAccessGate.Cookie}={proof}");
+            return proof;
+        }
+
+        internal HttpClient CreateAccountClient(string backendOrigin)
+        {
+            var backend = new Uri(backendOrigin);
+            var isInternalHttp = backend.Scheme == Uri.UriSchemeHttp;
+            var client = CreateClient(new()
+            {
+                BaseAddress = isInternalHttp ? new Uri(publicOrigin) : backend,
+                AllowAutoRedirect = false
+            });
+            if (isInternalHttp)
+            {
+                client.DefaultRequestHeaders.Add(OfflineEdgeHop.Header, "http");
+            }
+            return client;
+        }
+
+        private sealed class OfflineEdgeHop : IStartupFilter
+        {
+            internal const string Header = "X-Test-Edge-Backend";
+
+            public Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> Configure(
+                Action<Microsoft.AspNetCore.Builder.IApplicationBuilder> next) => app =>
+            {
+                Microsoft.AspNetCore.Builder.UseExtensions.Use(app, async (context, proceed) =>
+                {
+                    if (context.Request.Headers.Remove(Header))
+                    {
+                        context.Request.Scheme = Uri.UriSchemeHttp;
+                    }
+                    await proceed(context);
+                });
+                next(app);
+            };
+        }
+
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
             builder.UseEnvironment(Environments.Production);
@@ -1898,12 +1959,31 @@ public sealed class AccountRequestOfflineTests
             {
                 ["ConnectionStrings:BitSprintPostgres"] =
                     "Host=offline.invalid;Database=offline;Username=offline;Password=offline;SSL Mode=VerifyFull",
-            }));
+                ["AccountEmail:PublicOrigin"] = publicOrigin,
+                ["Gmail:SenderAddress"] = "sender@example.invalid",
+                ["Gmail:ClientId"] = "synthetic-client",
+                ["Gmail:ClientSecret"] = "synthetic-secret",
+                ["Gmail:RefreshToken"] = "synthetic-refresh"
+            }).AddInMemoryCollection(securitySettings ?? OfflineCandidateKeys.LegacyFixtureSettings()));
             builder.ConfigureTestServices(services =>
             {
+                if (useOfflineKeyRing && (securitySettings is null
+                    || securitySettings.TryGetValue("CandidateAccess:Enabled", out var enabled) && enabled == "true"))
+                {
+                    OfflineCandidateKeys.Configure(services, new OfflineCandidateKeys.MemoryRepository());
+                }
+                if (securitySettings is null)
+                {
+                    services.AddTransient<IStartupFilter, OfflineEdgeHop>();
+                }
+
                 services.RemoveAll<IUserStore<ApplicationUser>>();
                 services.AddScoped<IUserStore<ApplicationUser>>(provider =>
-                    new OfflineUserStore(provider.GetRequiredService<PostgresIdentityDbContext>(), sender is not null, account));
+                    new OfflineUserStore(provider.GetRequiredService<PostgresIdentityDbContext>(), sender is not null || gmailTransport is not null, account));
+                if (gmailTransport is not null)
+                {
+                    services.AddHttpClient("Gmail").ConfigurePrimaryHttpMessageHandler(() => gmailTransport);
+                }
                 if (clock is not null)
                 {
                     services.RemoveAll<TimeProvider>();
@@ -1937,7 +2017,7 @@ public sealed class AccountRequestOfflineTests
         }
     }
 
-    private sealed class AccountFixture
+    internal sealed class AccountFixture
     {
         public const string Password = "Offline.Test-Password2";
         public const string LookupDiagnostic = "Simulated PostgreSQL lookup error.";
@@ -1951,6 +2031,7 @@ public sealed class AccountRequestOfflineTests
         };
         public SignupCleanupFixture? SignupCleanup { get; init; }
         public ApplicationUser? CreatedUser { get; set; }
+        public int Creates { get; set; }
         public bool FailLookup { get; init; }
         public bool FailIdLookup { get; set; }
         public bool FailIdLookupWithDbUpdate { get; set; }
@@ -1962,7 +2043,7 @@ public sealed class AccountRequestOfflineTests
         public int FreshRecoveryReads { get; set; }
     }
 
-    private sealed class SignupCleanupFixture(string firstFailure)
+    internal sealed class SignupCleanupFixture(string firstFailure)
     {
         public const string FirstId = "offline-first-fixture";
         public const string FirstAlias = "FIRST_FIXTURE";
@@ -2005,7 +2086,7 @@ public sealed class AccountRequestOfflineTests
         }
     }
 
-    private enum UpdateFailure
+    internal enum UpdateFailure
     {
         None,
         Conflict,
@@ -2013,7 +2094,7 @@ public sealed class AccountRequestOfflineTests
         DatabaseUpdate,
     }
 
-    private sealed class OfflineUserStore(PostgresIdentityDbContext context, bool allowSignup, AccountFixture? account)
+    internal sealed class OfflineUserStore(PostgresIdentityDbContext context, bool allowSignup, AccountFixture? account)
         : UserStore<ApplicationUser>(context)
     {
         private ApplicationUser? trackedUser;
@@ -2139,6 +2220,7 @@ public sealed class AccountRequestOfflineTests
             if (account is not null)
             {
                 account.CreatedUser = user;
+                account.Creates++;
             }
 
             return Task.FromResult(IdentityResult.Success);
@@ -2146,6 +2228,12 @@ public sealed class AccountRequestOfflineTests
 
         public override Task<IdentityResult> UpdateAsync(ApplicationUser user, CancellationToken cancellationToken = default)
         {
+            if (allowSignup && account?.CreatedUser?.Id == user.Id)
+            {
+                account.CreatedUser = user;
+                return Task.FromResult(IdentityResult.Success);
+            }
+
             if (account?.EmailChangeOutcome is { } outcome && user.Id == account.User.Id)
             {
                 if (outcome == "conflict")
@@ -2206,7 +2294,7 @@ public sealed class AccountRequestOfflineTests
         }
     }
 
-    private sealed class OfflineEmailSender(bool sendSucceeds) : IEmailSender<ApplicationUser>
+    internal sealed class OfflineEmailSender(bool sendSucceeds) : IEmailSender<ApplicationUser>
     {
         public bool SendSucceeds { get; set; } = sendSucceeds;
         public int Attempts { get; private set; }

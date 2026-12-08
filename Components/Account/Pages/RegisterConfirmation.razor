@@ -87,7 +87,7 @@ else
             var user = await UserManager.FindByIdAsync(userId);
             await ConfirmationService.TrySendNeutralResendAsync(
                 user,
-                NavigationManager.ToAbsoluteUri("Account/ConfirmEmail").AbsoluteUri);
+                NavigationManager);
         }
         catch (NpgsqlException)
         {

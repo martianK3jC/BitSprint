@@ -1,0 +1,32 @@
+# Allow the web project's source trees and production defaults.
+**
+!BitSprint.csproj
+!Program.cs
+!appsettings.json
+!Components/
+!Data/
+!Models/
+!Services/
+!wwwroot/
+
+# Apply exclusions after the source directory rules.
+**/bin
+**/obj
+**/.*
+**/*.db*
+**/*.sqlite*
+**/*.sql
+**/*.dump
+**/*.bak
+**/*.log
+**/*.user
+**/*.suo
+**/*.json
+!appsettings.json
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.p12
+**/*.crt
+**/*.cer
+**/key-*.xml
