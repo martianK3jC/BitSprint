@@ -79,7 +79,7 @@ internal sealed class CandidateAccessGate(
         var response = context.Response;
         response.Headers.CacheControl = "no-store";
         response.Headers.ContentSecurityPolicy = "default-src 'none'; form-action 'self'; frame-ancestors 'none'";
-        response.Headers["Referrer-Policy"] = "no-referrer";
+        response.Headers["Referrer-Policy"] = "same-origin";
         if (HttpMethods.IsGet(request.Method))
         {
             var tokens = antiforgery.GetAndStoreTokens(context);

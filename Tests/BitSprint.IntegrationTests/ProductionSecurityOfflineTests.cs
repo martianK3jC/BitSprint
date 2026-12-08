@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using BitSprint.Components.Account;
 using Microsoft.AspNetCore.Components.Endpoints;
@@ -11,6 +14,7 @@ using BitSprint.Data;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -53,6 +57,41 @@ public sealed class ProductionSecurityOfflineTests
         using var negotiate = await Post(client, "/_blazor/negotiate?negotiateVersion=1", []);
         Assert.Equal(HttpStatusCode.Forbidden, login.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, negotiate.StatusCode);
+    }
+
+    [OfflineFirefoxFact]
+    public async Task FirefoxAdmitsSameOriginTesterAndRejectsInvalidOrCrossOriginPosts()
+    {
+        const string host = "candidate.example.invalid";
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest($"CN={host}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        await using var app = new OfflineApp(publicOrigin: $"https://{host}", securitySettings: CandidateSettings());
+        app.UseKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
+        using var client = app.CreateClient();
+        var root = app.Services.GetRequiredService<IWebHostEnvironment>().ContentRootPath;
+        var browser = new ProcessStartInfo("node") { RedirectStandardError = true };
+        browser.ArgumentList.Add(Path.Combine(root, "Tests", "BitSprint.IntegrationTests", "CandidateAccessOffline.cjs"));
+        browser.ArgumentList.Add(host);
+        browser.ArgumentList.Add(client.BaseAddress!.Port.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        browser.Environment["BITSPRINT_OFFLINE_CANDIDATE_CODE"] = OfflineCandidateKeys.TesterSecret;
+
+        using var process = Process.Start(browser)!;
+        var errors = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        try
+        {
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+
+        Assert.True(process.ExitCode == 0, await errors);
     }
 
     [Fact]
@@ -315,6 +354,17 @@ public sealed class ProductionSecurityOfflineTests
         request.Headers.Add("Origin", origin);
         request.Headers.Add("Sec-Fetch-Site", "same-origin");
         return await client.SendAsync(request);
+    }
+
+    private sealed class OfflineFirefoxFactAttribute : FactAttribute
+    {
+        public OfflineFirefoxFactAttribute()
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BITSPRINT_OFFLINE_PLAYWRIGHT_MODULE")))
+            {
+                Skip = "Set BITSPRINT_OFFLINE_PLAYWRIGHT_MODULE to the local Playwright module and install Firefox.";
+            }
+        }
     }
 
     private sealed class CountingTransport : HttpMessageHandler
