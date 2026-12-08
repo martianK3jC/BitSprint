@@ -41,6 +41,14 @@ async function register(page, username) {
 }
 
 async function signIn(page, username) {
+    let negotiateStatus;
+    let hubSocket = false;
+    page.on('response', response => {
+        if (new URL(response.url()).pathname === '/_blazor/negotiate') negotiateStatus = response.status();
+    });
+    page.on('websocket', socket => {
+        if (new URL(socket.url()).pathname === '/_blazor') hubSocket = true;
+    });
     await page.goto(`${origin}/Account/Login`);
     assert.equal(await page.locator('[name="Input.Email"]').count(), 0);
     await page.getByLabel('Username', { exact: true }).fill(username);
@@ -48,6 +56,31 @@ async function signIn(page, username) {
     await page.getByRole('button', { name: 'Log in', exact: true }).click();
     await page.waitForURL(`${origin}/app`);
     await page.getByRole('heading', { name: 'Dashboard', level: 1 }).waitFor();
+    const script = await page.locator('script[src*="_framework/blazor.web"]').getAttribute('src');
+    const asset = new URL(script, origin);
+    assert.equal(asset.origin, origin);
+    const result = await page.request.get(asset.href);
+    console.log(`Dashboard Blazor script ${asset.pathname}: ${result.status()}`);
+    if (phase === 'probe-missing') {
+        assert.equal(result.status(), 404);
+        await assert.rejects(page.waitForResponse(response => new URL(response.url()).pathname === '/_blazor/negotiate', { timeout: 1500 }),
+            { name: 'TimeoutError' });
+        assert.equal(negotiateStatus, undefined);
+        assert.equal(hubSocket, false);
+        console.log('No SignalR negotiation or WebSocket observed after the dashboard loaded.');
+        return;
+    }
+    assert.equal(result.status(), 200);
+    assert.match(result.headers()['content-type'], /javascript/i);
+    assert.ok((await result.body()).length > 0);
+    if (negotiateStatus === undefined) {
+        negotiateStatus = (await page.waitForResponse(response => new URL(response.url()).pathname === '/_blazor/negotiate')).status();
+    }
+    assert.equal(negotiateStatus, 200);
+    if (!hubSocket) {
+        await page.waitForEvent('websocket', socket => new URL(socket.url()).pathname === '/_blazor');
+    }
+    console.log('SignalR negotiation HTTP 200 and authenticated WebSocket observed.');
     const cookies = await page.context().cookies(origin);
     assert.equal(cookies.some(cookie => cookie.name === '__Host-BitSprint.Candidate'), false);
     const identity = cookies.find(cookie => cookie.name === '.AspNetCore.Identity.Application');
@@ -97,6 +130,11 @@ async function run() {
         const a = await browser.newPage({ ignoreHTTPSErrors: true });
         const b = await browser.newPage({ ignoreHTTPSErrors: true });
         for (const page of [a, b]) page.setDefaultTimeout(12000);
+        if (phase === 'probe-missing') {
+            await register(a, 'BrowserStudentA');
+            await signIn(a, 'BrowserStudentA');
+            return;
+        }
         if (phase === 'create') {
             await a.goto(origin);
             await a.getByRole('link', { name: 'Sign In', exact: true }).first().waitFor();

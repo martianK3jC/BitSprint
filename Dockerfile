@@ -12,6 +12,9 @@ COPY wwwroot/ wwwroot/
 COPY Program.cs appsettings.json ./
 RUN dotnet publish BitSprint.csproj --configuration Release --no-restore \
     --self-contained false --output /app/publish -warnaserror
+RUN test -n "$(find /app/publish/wwwroot/_framework -maxdepth 1 -type f \
+    \( -name blazor.web.js -o -name 'blazor.web.*.js' \) -size +0c -print -quit)" \
+    || { echo 'Missing published Blazor script.' >&2; exit 1; }
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0
 WORKDIR /app
